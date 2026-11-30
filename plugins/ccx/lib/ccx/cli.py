@@ -256,7 +256,8 @@ def main(argv=None):
                 if a.json:
                     print(json.dumps(c))
                 else:
-                    print(f"ccx {c['current']}: " + (f"{c['latest']} is available ({c['url']}). Run `ccx update`."
+                    print(install.checkout_notice(c["latest"]) if c["available"] and c["checkout"] else
+                          f"ccx {c['current']}: " + (f"{c['latest']} is available ({c['url']}). Run `ccx update`."
                                                     if c["available"] else "up to date."))
                 sys.exit(0)
             sys.exit(install.update(quiet=a.quiet))

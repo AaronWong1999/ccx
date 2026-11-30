@@ -2031,6 +2031,48 @@ class ThreeApps(Base):
         self.assertEqual(sync.default_target("antigravity", "a-menu"), "claude")
         self.assertEqual(sync.deep_link("antigravity", "a-menu"), "")
 
+    def test_a_conversation_without_a_usable_time_does_not_take_the_menu_down(self):
+        # Antigravity stores Go's zero time for an empty conversation; formatting it raised.
+        zero = "0001-01-01 00:00:00+00:00"
+        self.assertEqual(antigravity._epoch(zero), 0.0)
+        self.assertEqual(antigravity._epoch(zero.replace(" 00", "T00").replace("+00:00", "Z")), 0.0)
+        self.assertEqual(cloud._ts("0001-01-01T00:00:00Z"), 0.0)
+        self.assertGreater(antigravity._epoch("2026-11-15 05:02:53.034063+00:00"), 1.7e9)
+        for t in (-62135596800.0, 0.0, 1e18, float("nan")):
+            self.assertEqual(Session("antigravity", "x", "/", t).when, "–")
+        self.ag.add("a-ok", PROJ_A, "Real work", [ag_user("hi"), ag_reply("yo")])
+        self.ag.add("a-empty", PROJ_A, "", [])
+        find = self.ag.find
+
+        def zeroed(cid):
+            s = find(cid)
+            if cid == "a-empty":
+                s.mtime = -62135596800.0
+            return s
+        with mock.patch.object(self.ag, "find", zeroed), \
+             mock.patch.object(cloud, "claude_sessions", return_value=([], None)), \
+             mock.patch.object(cloud, "codex_tasks", return_value=([], None)):
+            d = sync.menu_data()
+        proj = next(p for p in d["projects"] if p["cwd"] == os.path.realpath(PROJ_A))
+        when = {r["id"]: r["updated"] for r in proj["antigravity"]}
+        self.assertEqual(when["a-empty"], "–")
+        self.assertNotEqual(when["a-ok"], "–")
+
+    def test_a_real_summaries_row_with_the_zero_time_is_read(self):
+        import sqlite3
+        db_path = Path(tempfile.mkdtemp(prefix="ccx-ag-")) / "conversation_summaries.db"
+        db = sqlite3.connect(db_path)
+        db.execute("create table conversation_summaries (conversation_id text, title text, preview text, step_count integer, "
+                   "last_modified_time datetime, workspace_uris text, project_id text, parent_conversation_id text, "
+                   "nesting_depth integer, killed numeric)")
+        db.execute("insert into conversation_summaries values ('e1', '', '', 0, '0001-01-01 00:00:00+00:00', ?, '', '', 0, 0)",
+                   (json.dumps(["file://" + PROJ_A]),))
+        db.commit()
+        db.close()
+        with mock.patch.object(antigravity, "SUMMARIES", db_path):
+            s = antigravity._session(antigravity._rows()[0])
+        self.assertEqual((s.mtime, s.when), (0.0, "–"))
+
 
 
 class FakeZCode:

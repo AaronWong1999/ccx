@@ -77,6 +77,15 @@ def L(en: str, zh: str) -> str:
 TAG = "ccx-sync"
 
 
+def stamp(t: float) -> str:
+    """A time for the menu, "–" when the app recorded none. One unusable time must
+    not take the whole menu down (Antigravity writes year 1 for an empty conversation)."""
+    try:
+        return datetime.fromtimestamp(t).strftime("%m-%d %H:%M") if t > 0 else "–"
+    except (ValueError, OverflowError, OSError):
+        return "–"
+
+
 @dataclass
 class Session:
     tool: str  # "claude" | "codex" | "antigravity" | "zcode"
@@ -88,7 +97,7 @@ class Session:
 
     @property
     def when(self) -> str:
-        return datetime.fromtimestamp(self.mtime).strftime("%m-%d %H:%M")
+        return stamp(self.mtime)
 
 
 def now_iso() -> str:

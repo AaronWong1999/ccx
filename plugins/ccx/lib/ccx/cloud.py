@@ -53,8 +53,8 @@ def _ts(v) -> float:
     # Python 3.9's fromisoformat takes neither "Z" nor more than six fraction digits.
     s = re.sub(r"(\.\d{6})\d+", r"\1", str(v)).replace("Z", "+00:00")
     try:
-        return datetime.fromisoformat(s).timestamp()
-    except ValueError:
+        return max(0.0, datetime.fromisoformat(s).timestamp())
+    except (ValueError, OverflowError):
         return 0.0
 
 

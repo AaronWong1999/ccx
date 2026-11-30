@@ -164,3 +164,37 @@ class UpdateOutcomes(unittest.TestCase):
         code, output = self.refresh()
         self.assertEqual(code, 0)
         self.assertIn("is up to date", output)
+
+
+class CheckoutUpdates(unittest.TestCase):
+    """A copy running from a checkout is never moved to a release, so it must not say it was."""
+
+    def update(self, latest, managed=False, quiet=True):
+        calls = []
+
+        def run(cmd, timeout=300):
+            calls.append(cmd)
+            return (0, f"x\trefs/tags/v{latest}" if "ls-remote" in cmd else f"v{latest}" if "tag" in cmd else "")
+        with mock.patch.object(install, "run", run), mock.patch.object(install, "is_dev_checkout", lambda: not managed), \
+             redirect_stdout(io.StringIO()) as out:
+            code, checked = install.update(quiet=quiet), install.check()
+        return code, out.getvalue(), checked, calls
+
+    def test_older_checkout_never_reports_success(self):
+        code, out, checked, calls = self.update("99.0.0")
+        self.assertEqual(code, 1)
+        self.assertIn(str(install.SRC), out)
+        self.assertIn("install.sh | sh", out)
+        self.assertEqual((checked["available"], checked["checkout"]), (True, str(install.SRC)))
+        self.assertFalse([c for c in calls if "checkout" in c or "fetch" in c])  # the folder is left alone
+
+    def test_checkout_at_or_past_the_release_refreshes_quietly(self):
+        code, out, checked, _ = self.update("0.0.1")
+        self.assertEqual((code, out, checked["available"]), (0, "", False))
+
+    def test_installed_copy_still_moves_to_the_release(self):
+        with mock.patch.object(Path, "exists", return_value=True):
+            code, out, checked, calls = self.update("99.0.0", managed=True)
+        self.assertEqual((code, checked["checkout"]), (0, None))
+        self.assertTrue([c for c in calls if "checkout" in c and "v99.0.0" in c])
+        self.assertIn("_refresh", calls[-2])

@@ -8,13 +8,12 @@ import os
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 from typing import Dict, List, Optional
 from urllib.parse import quote, urlencode
 
 from . import antigravity, claude, cloud, codex, pairs, repairs, zcode
 from .common import (HOME, TOOLS, copy_to_clipboard, est_tokens, L, NAME, OTHER, Session, git_snapshot,
-                     real, same_dir, setting)
+                     real, same_dir, setting, stamp)
 
 STATUS = {"new": "not linked", "linked": "linked", "updated": "has new progress", "mirror": "imported copy"}
 
@@ -158,7 +157,7 @@ def cloud_rows(tool: str, items: List[dict], cwd: Optional[str] = None) -> List[
             st = "updated" if newer else "linked"
         out.append({"id": c["id"], "title": c["title"] or c["id"], "status": st, "linked_to": partner,
                     "links": {OTHER[tool]: {"id": partner, "status": st}} if partner else {},
-                    "updated": datetime.fromtimestamp(c["updated_at"]).strftime("%m-%d %H:%M"),
+                    "updated": stamp(c["updated_at"]),
                     "cwd": cwd or "", "cloud": True})
     return out
 
@@ -220,7 +219,7 @@ def menu_data(projects: int = 8, per_side: int = 6) -> dict:
             continue
         newest = lambda xs: sorted(xs, key=lambda s: s.mtime, reverse=True)[:per_side]
         out.append({"cwd": cwd, "name": os.path.basename(cwd),
-                    "updated": datetime.fromtimestamp(p["mtime"]).strftime("%m-%d %H:%M"),
+                    "updated": stamp(p["mtime"]),
                     "codex": rows("codex", newest(p["codex"]), None, mirrors)
                     + cloud_rows("codex", placed["codex"][0].get(cwd, [])[:4], cwd),
                     "claude": rows("claude", newest(p["claude"]))

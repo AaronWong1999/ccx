@@ -20,6 +20,7 @@ from .common import HOME, STATE_DIR, proxy_env
 
 REPO = "aaronwong1999/ccx"
 REPO_URL = f"https://github.com/{REPO}"
+INSTALL = f"curl -fsSL https://raw.githubusercontent.com/{REPO}/main/install.sh | sh"
 SRC = Path(__file__).resolve().parents[4]          # repo root: plugins/ccx/lib/ccx/install.py
 PLUGIN_BIN = SRC / "plugins/ccx/bin"
 APP = HOME / "Applications/ccx.app"
@@ -356,7 +357,14 @@ def latest_local_tag() -> Optional[str]:
 def check() -> dict:
     latest = latest_release()
     return {"current": __version__, "latest": latest,
-            "available": bool(latest and _vt(latest) > _vt(__version__)), "url": f"{REPO_URL}/releases"}
+            "available": bool(latest and _vt(latest) > _vt(__version__)), "url": f"{REPO_URL}/releases",
+            # Set when ccx runs from a checkout `ccx update` never moves to a release.
+            "checkout": str(SRC) if is_dev_checkout() else None}
+
+
+def checkout_notice(latest: str) -> str:
+    return (f"ccx {latest} is out, but this copy ({__version__}) runs from {SRC}, which ccx never changes. Update that "
+            f"folder with git, or switch to the released ccx (your conversations and links are kept): {INSTALL}")
 
 
 # ------------------------------------------------------------------ commands
@@ -415,6 +423,12 @@ def update(quiet: bool = False) -> int:
     code, out = run([str(PLUGIN_BIN / "ccx"), "_refresh"] + (["--quiet"] if quiet else []), 900)
     if out:
         print(out)
+    if is_dev_checkout() and not code:
+        # The refresh reinstalled this same version: never report that as the update.
+        c = check()
+        if c["available"]:
+            say(False, checkout_notice(c["latest"]), quiet)
+            return 1
     return code
 
 

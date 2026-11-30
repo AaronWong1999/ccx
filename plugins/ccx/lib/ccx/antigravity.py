@@ -120,10 +120,11 @@ def _path(uri: str) -> str:
 
 
 def _epoch(text) -> float:
-    """'2026-11-15 05:02:53.034063+00:00' (as SQLite stores it) to a timestamp."""
+    """'2026-11-15 05:02:53.034063+00:00' (as SQLite stores it) to a timestamp.
+    0 for none: an empty conversation has Go's zero time, '0001-01-01 00:00:00+00:00'."""
     try:
-        return datetime.fromisoformat(str(text).replace(" ", "T", 1).replace("Z", "+00:00")).timestamp()
-    except ValueError:
+        return max(0.0, datetime.fromisoformat(str(text).replace(" ", "T", 1).replace("Z", "+00:00")).timestamp())
+    except (ValueError, OverflowError):
         return 0.0
 
 

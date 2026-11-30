@@ -111,6 +111,7 @@ struct Release: Decodable {
     let current: String
     let latest: String?
     let available: Bool
+    let checkout: String?         // ccx runs from this folder, which `ccx update` never moves to a release
 }
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -415,7 +416,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if manual { self.alert(L("You're up to date", "已是最新版本"), L("ccx - claudecodex \(r.current) is the latest version.", "ccx - claudecodex \(r.current) 已是最新。")) }
                 return
             }
-            if self.autoInstall && !manual {
+            if r.checkout != nil {
+                // Updating would reinstall this same version: say so (once) instead.
+                if manual { self.explainCheckout(r) } else if self.defaults.string(forKey: "notifiedVersion") != latest {
+                    self.defaults.set(latest, forKey: "notifiedVersion")
+                    self.notify(L("ccx \(latest) is available", "ccx \(latest) 已发布"), L("This copy runs from a development folder and can't update itself. Open the ⇄ menu and choose “Update to \(latest)”.", "这份 ccx 运行在开发目录里，无法自动更新。打开 ⇄ 菜单，选择「更新到 \(latest)」查看办法。"))
+                }
+            } else if self.autoInstall && !manual {
                 self.install(latest, announce: true)
             } else if manual {
                 self.install(latest, announce: true)
@@ -424,6 +431,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.notify(L("ccx \(latest) is available", "ccx \(latest) 已发布"), L("Open the ⇄ menu and choose “Update to \(latest)”.", "打开 ⇄ 菜单，选择「更新到 \(latest)」。"))
             }
         }
+    }
+
+    func explainCheckout(_ r: Release) {
+        let cmd = "curl -fsSL https://raw.githubusercontent.com/aaronwong1999/ccx/main/install.sh | sh"
+        let folder = r.checkout ?? ""
+        alert(L("This copy can't update itself", "这份 ccx 无法自动更新"),
+              L("ccx \(r.current) runs from \(folder), which ccx never changes. Update that folder with git, or run this in Terminal to switch to the released ccx \(r.latest ?? ""). Your conversations and links are kept.\n\n\(cmd)",
+                "ccx \(r.current) 运行在 \(folder)，ccx 不会改动这个目录。请用 git 更新它，或在终端运行下面的命令换成正式版 ccx \(r.latest ?? "")，对话和关联都会保留。\n\n\(cmd)"))
     }
 
     func install(_ latest: String, announce: Bool) {
@@ -896,7 +911,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         work(["unlink", o[0], "--with", o[1]], title: "", showOutput: false, notifyResult: true)
     }
 
-    @objc func updateNow() { if let l = release?.latest { install(l, announce: true) } }
+    @objc func updateNow() {
+        guard let r = release, let latest = r.latest else { return }
+        if r.checkout != nil { explainCheckout(r) } else { install(latest, announce: true) }
+    }
     @objc func checkUpdate() { checkRelease(manual: true) }
     @objc func showDoctor() { work(["doctor"], title: L("ccx diagnostics", "ccx 诊断"), showOutput: true) }
     @objc func fixHook() { work(["setup"], title: L("ccx setup", "ccx 设置"), showOutput: true) }
