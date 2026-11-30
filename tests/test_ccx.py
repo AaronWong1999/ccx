@@ -5,6 +5,7 @@ are written to a temp dir and Codex's app-server API is replaced by a fake.
 """
 
 import io
+import itertools
 import json
 import os
 import subprocess
@@ -27,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/ccx/lib"))
 from ccx import antigravity, claude, cloud, codex, hook, mcp_server, pairs, repairs, sync, zcode  # noqa: E402
 from ccx.common import TAG, Session  # noqa: E402
 
+REAL_CODEX_MISSING = codex.missing
 PROJ_A = os.path.join(TMP, "proj-a")
 PROJ_B = os.path.join(TMP, "proj-b")
 os.makedirs(PROJ_A)
@@ -85,7 +87,8 @@ class FakeCodex:
         return out[:limit]
 
     def patch(self, test):
-        for name, fn in (("find", self.find), ("items", self.items), ("size_of", self.size_of),
+        for name, fn in (("find", self.find), ("missing", lambda tid: tid not in self.threads),
+                         ("items", self.items), ("size_of", self.size_of),
                          ("threads", self.list), ("import_history", lambda: {}), ("hooks_trusted", lambda: None)):
             p = mock.patch.object(codex, name, fn)
             p.start()
@@ -2119,7 +2122,9 @@ class ZCodeImportModel(Base):
         timeout = RuntimeError("ZCode didn't answer session/create in time")
         created = {"sessionId": "sess_imported"}
         turns = [("user", "question"), ("assistant", "answer")]
-        for replies, calls in (([missing, created], 2), ([created], 1), ([timeout], 1)):
+        level = RuntimeError("ZCode refused session/create: Reasoning level is required for "
+                             "account:bigmodel-start-plan/GLM-5.3-Flash")
+        for replies, calls in (([missing, created], 2), ([level, created], 2), ([created], 1), ([timeout], 1)):
             with self.subTest(replies=replies), mock.patch.object(zcode, "last_model", return_value=model), \
                  mock.patch.object(zcode, "AppServer") as server:
                 srv = server.return_value
@@ -2138,6 +2143,19 @@ class ZCodeImportModel(Base):
                     self.assertNotIn("model", fallback)
                     self.assertEqual(dict(fallback, model=model), first)
                 srv.close.assert_called_once_with()
+
+
+    def test_the_last_model_keeps_its_reasoning_level(self):
+        zc = FakeZCode(self)
+        zc.add("sess_m", PROJ_A, "M")
+        def said(sel):
+            mid = zc.say("sess_m", "user", zt("hi"))
+            zc.sql("update message set data = json_set(data, '$.modelSelection', json(?)) where id = ?", (json.dumps(sel), mid))
+        self.assertIsNone(zcode.last_model())
+        said({"providerId": "p", "modelId": "m"})
+        self.assertEqual(zcode.last_model(), {"providerId": "p", "modelId": "m"})
+        said({"providerId": "p", "modelId": "m", "options": {"reasoningLevel": "high"}})
+        self.assertEqual(zcode.last_model(), {"providerId": "p", "modelId": "m", "options": {"reasoningLevel": "high"}})
 
 
 class ZCodeApp(Base):
@@ -2357,6 +2375,225 @@ class ZCodeApp(Base):
         listing = mcp_server.call("claude", "list_sessions", {"cwd": PROJ_A, "app": "zcode"})
         self.assertIn("Parser", listing)
         self.assertEqual(sync.deep_link("zcode", sid), "")
+
+
+class EveryDirection(Base):
+    """The same hand-over rules between any two of the four apps, whatever the third is."""
+
+    APPS = ("claude", "codex", "antigravity", "zcode")
+    IDS = itertools.count(1)
+
+    def setUp(self):
+        super().setUp()
+        self.ag, self.n = FakeAntigravity(), 0
+        self.ag.patch(self)
+        self.zc = FakeZCode(self)
+        p = mock.patch.object(sync, "_import_to_codex", side_effect=self.import_to_codex)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def import_to_codex(self, src):
+        self.n += 1
+        tid = f"x-import-{self.n}-{src.id}"
+        self.cx.add(tid, src.cwd, "⇄ " + src.title.lstrip("⇄ "), [umsg("imported"), amsg("ok")])
+        return tid
+
+    def own(self, tool, name):
+        """A conversation the user started in `tool` themself; its id."""
+        sid = f"{next(self.IDS):04d}-{name}"  # unique across tests: Claude's files stay on disk
+        if tool == "claude":
+            claude_file(PROJ_A, sid, [user(f"do {name}"), assistant(text(f"did {name}"))], title=name)
+        elif tool == "codex":
+            self.cx.add(sid, PROJ_A, name, [umsg(f"do {name}"), amsg(f"did {name}")])
+        elif tool == "antigravity":
+            self.ag.add(sid, PROJ_A, name, [ag_user(f"do {name}"), ag_reply(f"did {name}")])
+        else:
+            sid = "sess_" + sid
+            self.zc.add(sid, PROJ_A, name)
+            self.zc.say(sid, "user", zt(f"do {name}"))
+            self.zc.say(sid, "assistant", zt(f"did {name}"))
+        return sid
+
+    def work(self, tool, sid, what):
+        if tool == "claude":
+            with open(claude.find(sid).path, "a") as f:
+                f.write(json.dumps({"cwd": PROJ_A, "sessionId": sid, **assistant(text(what))}) + "\n")
+        elif tool == "codex":
+            self.cx.append(sid, amsg(what))
+        elif tool == "antigravity":
+            self.ag.append(sid, ag_user("go"), ag_reply(what))
+        else:
+            self.zc.say(sid, "assistant", zt(what))
+
+    def delete(self, tool, sid):
+        if tool == "claude":
+            claude.find(sid).path.unlink()
+        elif tool == "codex":
+            del self.cx.threads[sid]
+        elif tool == "antigravity":
+            del self.ag.convs[sid]
+        else:
+            self.zc.sql("update session set time_deleted = 1 where id = ?", (sid,))
+
+    def go(self, src, sid, dst):
+        res = sync.transfer(src, sid, open_app=False, dst=dst)
+        return res["action"], res["target"]["id"]
+
+    def new(self, src, sid, dst, title):
+        action, tid = self.go(src, sid, dst)
+        self.assertEqual(action, "created")
+        self.assertEqual(pairs.lookup(dst, tid).title.lstrip("⇄ "), title)
+        for _ in range(2):  # afterwards the same one, every time
+            again, same = self.go(src, sid, dst)
+            self.assertNotEqual(again, "created")
+            self.assertEqual(same, tid)
+        return tid
+
+    def each(self, n):
+        """Run the decorated function for every ordered choice of `n` apps."""
+        def run(fn):
+            for apps in itertools.permutations(self.APPS, n):
+                pairs.PAIRS.unlink(missing_ok=True)
+                with self.subTest(" ".join(apps)):
+                    fn(*apps)
+        return run
+
+    def test_first_time_creates_then_reopens_and_goes_back(self):
+        @self.each(2)
+        def _(src, dst):
+            s = self.own(src, "task")
+            d = self.new(src, s, dst, "task")
+            self.assertEqual(self.go(dst, d, src)[1], s)
+            self.work(dst, d, "more over there")
+            self.assertIn("more over there", pairs.pull(src, s)["context"])
+            self.assertIsNone(pairs.pull(src, s))
+            self.work(src, s, "more over here")
+            self.assertIn("more over here", pairs.pull(dst, d)["context"])
+            self.assertIsNone(pairs.pull(dst, d))
+
+    def test_copies_of_one_task_stay_one_task(self):
+        @self.each(3)
+        def _(a, b, c):
+            s = self.own(a, "task")
+            x, y = self.new(a, s, b, "task"), self.new(a, s, c, "task")
+            self.assertEqual(self.go(b, x, c)[1], y)
+            self.assertEqual(self.go(c, y, b)[1], x)
+        @self.each(3)
+        def _(a, b, c):  # and handed on from app to app
+            s = self.own(a, "task")
+            x = self.new(a, s, b, "task")
+            y = self.new(b, x, c, "task")
+            self.assertEqual(self.go(a, s, c)[1], y)
+            self.assertEqual(self.go(c, y, a)[1], s)
+
+    def test_a_continued_conversation_is_never_put_into_anothers_copy(self):
+        @self.each(3)
+        def _(src, via, dst):
+            v = self.own(via, "old")
+            d = self.new(via, v, dst, "old")
+            s = self.own(src, "mine")
+            pairs.continue_from(src, s, PROJ_A, v)
+            self.work(src, s, "my work")
+            mine = self.new(src, s, dst, "mine")
+            self.assertNotEqual(mine, d)
+            self.assertEqual(self.go(via, v, dst)[1], d)
+            self.assertEqual(self.go(dst, mine, src)[1], s)
+            self.assertEqual(self.go(dst, d, via)[1], v)
+        @self.each(3)
+        def _(src, via, dst):  # the other one is handed over later
+            v, s = self.own(via, "old"), self.own(src, "mine")
+            pairs.continue_from(src, s, PROJ_A, v)
+            d = self.new(via, v, dst, "old")
+            self.assertNotEqual(self.new(src, s, dst, "mine"), d)
+            self.assertEqual(self.go(via, v, dst)[1], d)
+        @self.each(3)
+        def _(src, via, dst):  # continued from the copy instead of the original
+            d = self.own(dst, "old")
+            v = self.new(dst, d, via, "old")
+            s = self.own(src, "mine")
+            pairs.continue_from(src, s, PROJ_A, v)
+            self.assertNotEqual(self.new(src, s, dst, "mine"), d)
+            self.assertEqual(self.go(via, v, dst)[1], d)
+
+    def test_the_others_copy_hands_over_to_its_own_too(self):
+        # The other way around: from the old task's copy into the app the new one is in.
+        @self.each(3)
+        def _(src, via, dst):
+            v = self.own(via, "old")
+            d = self.new(via, v, dst, "old")
+            s = self.own(src, "mine")
+            pairs.continue_from(src, s, PROJ_A, v)
+            self.assertNotEqual(self.new(dst, d, src, "old"), s)
+
+    def test_continued_from_a_task_that_is_in_every_app(self):
+        @self.each(2)
+        def _(src, via):
+            v, s = self.own(via, "old"), self.own(src, "mine")
+            rest = [t for t in self.APPS if t not in (src, via)]
+            copies = {t: self.new(via, v, t, "old") for t in rest}
+            pairs.continue_from(src, s, PROJ_A, v)
+            mine = {t: self.new(src, s, t, "mine") for t in rest}
+            self.assertFalse(set(mine.values()) & set(copies.values()))
+            # mine is one task of its own: its copies know each other
+            self.assertEqual(self.go(rest[0], mine[rest[0]], rest[1])[1], mine[rest[1]])
+            self.assertEqual(self.go(rest[0], copies[rest[0]], rest[1])[1], copies[rest[1]])
+
+    def test_two_conversations_continued_from_the_same_one(self):
+        @self.each(3)
+        def _(src, via, dst):
+            v = self.own(via, "old")
+            d = self.new(via, v, dst, "old")
+            one, two = self.own(src, "one"), self.own(src, "two")
+            pairs.continue_from(src, one, PROJ_A, v)
+            pairs.continue_from(src, two, PROJ_A, v)
+            got = {d, self.new(src, one, dst, "one"), self.new(src, two, dst, "two")}
+            self.assertEqual(len(got), 3)
+
+    def test_already_handed_over_then_continued_from_another(self):
+        @self.each(3)
+        def _(src, via, dst):
+            v, s = self.own(via, "old"), self.own(src, "mine")
+            mine, d = self.new(src, s, dst, "mine"), self.new(via, v, dst, "old")
+            pairs.continue_from(src, s, PROJ_A, v)
+            self.assertEqual(self.go(src, s, dst)[1], mine)
+            self.assertEqual(self.go(via, v, dst)[1], d)
+
+    def test_a_deleted_partner_is_made_afresh(self):
+        @self.each(2)
+        def _(src, dst):
+            s = self.own(src, "task")
+            d = self.new(src, s, dst, "task")
+            self.delete(dst, d)
+            self.assertNotEqual(self.new(src, s, dst, "task"), d)
+
+        @self.each(3)
+        def _(a, b, c):  # and the task's third conversation follows to the new one
+            s = self.own(a, "task")
+            x, y = self.new(a, s, b, "task"), self.new(a, s, c, "task")
+            self.delete(c, y)
+            new = self.new(a, s, c, "task")
+            self.assertEqual(self.go(b, x, c)[1], new)
+            self.assertEqual(self.go(c, new, b)[1], x)
+
+    def test_an_unreachable_app_is_not_taken_for_a_deleted_conversation(self):
+        for error, gone in ((RuntimeError("Codex thread/read failed: thread not loaded: t"), True),
+                            (RuntimeError("Codex app-server exited unexpectedly"), False), (TimeoutError(), False), (None, False)):
+            with mock.patch.object(codex, "server") as srv:
+                srv.return_value.request.side_effect = error
+                self.assertEqual(REAL_CODEX_MISSING("t"), gone)
+        sid = self.own("claude", "task")
+        self.assertFalse(claude.missing(sid))
+        claude_file(PROJ_B, sid, [user("same id filed twice")])
+        self.assertFalse(claude.missing(sid))
+        self.assertTrue(claude.missing("no-such-session"))
+
+    def test_unlinked_is_made_afresh(self):
+        @self.each(2)
+        def _(src, dst):
+            s = self.own(src, "task")
+            d = self.new(src, s, dst, "task")
+            pairs.unlink(src, s, dst)
+            self.assertNotEqual(self.new(src, s, dst, "task"), d)
 
 
 if __name__ == "__main__":

@@ -136,6 +136,11 @@ def find(sid: str) -> Optional[Session]:
     return Session("claude", p.stem, s_cwd, p.stat().st_mtime, title, p)
 
 
+def missing(sid: str) -> bool:
+    """No file of this session is left (find() is also None when there are two)."""
+    return PROJECTS.is_dir() and not any(PROJECTS.glob(f"*/{sid}.jsonl"))
+
+
 def matches(query: str, title: str) -> bool:
     """Loose title match: every word of the query appears in the title."""
     q, t = query.lower().strip(), title.lower()

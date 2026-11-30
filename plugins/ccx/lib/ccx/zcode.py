@@ -311,8 +311,12 @@ def last_model() -> Optional[dict]:
         sel = json.loads(rows[0]["data"]).get("modelSelection") if rows else None
     except ValueError:
         return None
-    return {"providerId": sel["providerId"], "modelId": sel["modelId"]} \
-        if isinstance(sel, dict) and sel.get("providerId") and sel.get("modelId") else None
+    if not (isinstance(sel, dict) and sel.get("providerId") and sel.get("modelId")):
+        return None
+    model = {"providerId": sel["providerId"], "modelId": sel["modelId"]}
+    # Some models (since ZCode 4) can only be picked together with a reasoning level.
+    level = sel["options"].get("reasoningLevel") if isinstance(sel.get("options"), dict) else None
+    return dict(model, options={"reasoningLevel": level}) if level else model
 
 
 def new_session(cwd: str, title: str, turns: List[Tuple[str, str]]) -> str:
@@ -332,14 +336,11 @@ def new_session(cwd: str, title: str, turns: List[Tuple[str, str]]) -> str:
     try:
         res = srv.request("session/create", dict(params, model=model) if model else params)
     except RuntimeError as e:
-        if not model or str(e) != (
-            "ZCode refused session/create: Provider Registry 中不存在 Model: "
-            f"{model['providerId']}/{model['modelId']}"
-        ):
+        if not model or not str(e).startswith("ZCode refused session/create:") or model["providerId"] not in str(e):
             raise
-        # The CLI can lack a model from the desktop's account registry.
-        # ZCode rejected it before saving anything. Its native importer
-        # creates history without a model override, so retry the same way.
+        # ZCode won't take that model (gone from the registry, or a reasoning level
+        # it doesn't accept) and rejected it before saving anything. Its native
+        # importer creates history without a model override, so retry the same way.
         res = srv.request("session/create", params)
     finally:
         srv.close()

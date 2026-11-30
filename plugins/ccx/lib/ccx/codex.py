@@ -154,6 +154,17 @@ def find(tid: str) -> Optional[Session]:
         return None
 
 
+def missing(tid: str) -> bool:
+    """Codex itself says the thread doesn't exist (not: it couldn't be asked)."""
+    try:
+        server().request("thread/read", {"threadId": tid, "includeTurns": False})
+    except RuntimeError as e:
+        return "thread not loaded" in str(e) or "not found" in str(e)
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def desktop_project(cwd: str) -> Optional[dict]:
     """Read the desktop's saved-folder index (never write its live state file).
 

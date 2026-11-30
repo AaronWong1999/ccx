@@ -472,10 +472,8 @@ def transfer(tool: str, session_id: str, open_app: bool = True, dst: Optional[st
         # Cloud sessions only come down to this Mac: a local session goes back to a
         # local one on the other side, and that new pair replaces the cloud link.
         pair = None
-    if pair and dst == "antigravity" and not antigravity.find(pair[dst]["id"]):
-        pair = None  # that Antigravity conversation was deleted: import afresh
-    if pair and dst == "zcode" and not zcode.find(pair[dst]["id"]):
-        pair = None  # that ZCode conversation was deleted: import afresh
+    if pair and _deleted(dst, pair[dst]["id"]):
+        pair = None  # import afresh
     pair = pair or _adopt(tool, src.id, dst)
     opened_project = project_warning = None
     if dst == "codex" and open_app:
@@ -575,6 +573,11 @@ def transfer(tool: str, session_id: str, open_app: bool = True, dst: Optional[st
     elif open_app:
         res["opened"] = res["zcode"] != "busy"
     return res
+
+
+def _deleted(tool: str, sid: str) -> bool:
+    """The user deleted this conversation in its app."""
+    return {"claude": claude.missing, "codex": codex.missing}.get(tool, lambda i: not pairs.lookup(tool, i))(sid)
 
 
 def _left_behind(pair: Optional[dict], tool: str, dst: str) -> str:
