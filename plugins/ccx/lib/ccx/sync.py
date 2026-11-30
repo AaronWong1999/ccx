@@ -196,6 +196,7 @@ def cloud_cwd(item: Optional[dict]) -> str:
 
 def menu_data(projects: int = 8, per_side: int = 6) -> dict:
     """Recent projects with every app's sessions, for the menu bar app."""
+    pairs.migrate()
     # The cloud listings (each cached for a few minutes) load while the local sessions are read.
     with ThreadPoolExecutor(2) as ex:
         claude_cloud, codex_cloud = ex.submit(cloud.claude_sessions), ex.submit(cloud.codex_tasks)
@@ -395,7 +396,7 @@ def estimate(tool: str, session_id: str, dst: Optional[str] = None) -> dict:
 def default_target(tool: str, session_id: str) -> str:
     """Where a session goes when the app isn't named: its one linked partner,
     else the usual partner app (Claude and Codex to each other)."""
-    linked = [pairs.partner_tool(p, tool) for p in pairs.find_all(tool, session_id)]
+    linked = [pairs.partner_tool(p, tool) for p in pairs.find_all(tool, session_id) if not p.get("borrowed")]
     if len(linked) == 1:
         return linked[0]
     return OTHER[tool]
@@ -404,18 +405,22 @@ def default_target(tool: str, session_id: str) -> str:
 def _adopt(tool: str, sid: str, dst: str) -> Optional[dict]:
     """`tool`'s session has no partner in `dst`, but a conversation it is linked to
     in another app has one: that is this task's `dst` conversation, so link to it
-    instead of importing a second copy."""
+    instead of importing a second copy. Only across imported copies: a conversation
+    the user pulled another one into is its own, and gets its own partner."""
     for third in TOOLS:
         if third in (tool, dst):
             continue
         pa = pairs.find(tool, sid, third)
         pb = pairs.find(third, pa[third]["id"], dst) if pa else None
-        if not pb or _is_cloud(pa[third]["id"]) or _is_cloud(pb[dst]["id"]) or pairs.find(dst, pb[dst]["id"], tool):
+        if not (pairs.solid(pa) and pairs.solid(pb)) or _is_cloud(pa[third]["id"]) or _is_cloud(pb[dst]["id"]):
+            continue
+        taken = pairs.find(dst, pb[dst]["id"], tool)
+        if taken and not taken.get("borrowed"):
             continue
         if not pairs.lookup(dst, pb[dst]["id"]):
             continue
         # Each side owes the other what it still owed (or had sent) through the third app.
-        return pairs.link(dict(pa[tool]), dict(pb[dst]), tools=(tool, dst))
+        return pairs.link(dict(pa[tool]), dict(pb[dst]), tools=(tool, dst), via="closed")
     return None
 
 
@@ -455,8 +460,14 @@ def transfer(tool: str, session_id: str, open_app: bool = True, dst: Optional[st
     src = pairs.lookup(tool, session_id)
     if not src:
         raise RuntimeError(f"{NAME[tool]} session {session_id} not found")
+    pairs.migrate()
     pair = pairs.find(tool, src.id, dst)
     pending = (0, 0)
+    left = None
+    if pair and pair.get("borrowed"):
+        # Only linked through a session this conversation was continued from: that is
+        # another conversation, so this one gets its own copy over there.
+        pair, left = None, pair
     if pair and _is_cloud(pair[dst]["id"]):
         # Cloud sessions only come down to this Mac: a local session goes back to a
         # local one on the other side, and that new pair replaces the cloud link.
@@ -501,6 +512,7 @@ def transfer(tool: str, session_id: str, open_app: bool = True, dst: Optional[st
             # source progress was delivered. Re-read it once in the first hook.
             source_side["cursor"] = 0
         target = globals()[f"_import_to_{dst}"](src)
+        note = _left_behind(left, tool, dst)
         pairs.link(source_side, pairs.side(dst, target), tools=(tool, dst))
         pairs.close_triangle(tool, src.id, dst, target)
         action = "created"
@@ -508,6 +520,8 @@ def transfer(tool: str, session_id: str, open_app: bool = True, dst: Optional[st
     res = {"action": action, "message": _message(action, tool, src.title, pending, dst), "pending": pending[0],
            "pending_tokens": pending[1], "source": {"tool": tool, "id": src.id, "title": src.title},
            "target": {"tool": dst, "id": target, "deep_link": deep_link(dst, target)}, "cwd": src.cwd}
+    if action == "created":
+        res["message"] += note
     if dst == "antigravity":
         res["message"] += _where_in_antigravity(target, src.cwd)
     if dst == "zcode" and open_app:
@@ -561,6 +575,22 @@ def transfer(tool: str, session_id: str, open_app: bool = True, dst: Optional[st
     elif open_app:
         res["opened"] = res["zcode"] != "busy"
     return res
+
+
+def _left_behind(pair: Optional[dict], tool: str, dst: str) -> str:
+    """A new conversation replaces the one this was only linked to through another
+    session: name it if it has progress that never came back."""
+    if not pair:
+        return ""
+    old = pairs.lookup(dst, pair[dst]["id"])
+    try:
+        n = pairs.pending(dst, pair[dst]["id"], tool)[0] if old else 0
+    except RuntimeError:
+        n = 0  # that app is closed
+    if not n:
+        return ""
+    return L(f" The other {NAME[dst]} conversation “{old.title}” no longer syncs with it; {n} updates there were not brought over.",
+             f"{NAME[dst]} 里另一个对话「{old.title}」不再和它同步，那边有 {n} 条进展没有带过来。")
 
 
 def _where_in_zcode(sid: str, how: str) -> str:

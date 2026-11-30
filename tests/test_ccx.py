@@ -1921,6 +1921,82 @@ class ThreeApps(Base):
         self.assertEqual(res["target"]["id"], "a-far")
         self.assertEqual(self.ag.created, [])
 
+    def continue_in_codex(self, tid, other):
+        with mock.patch.object(codex, "register_desktop_workspace", return_value=None), \
+             mock.patch.object(codex, "ensure_thread_project"):
+            pairs.continue_from("codex", tid, PROJ_A, other)
+
+    def continued(self):
+        """c-tri is in Antigravity; a Codex chat of its own was continued from c-tri."""
+        a = sync.transfer("claude", "c-tri", open_app=False, dst="antigravity")["target"]["id"]
+        self.cx.add("x-own", PROJ_A, "Polish the prototype", [umsg("polish it"), amsg("working on it")])
+        self.continue_in_codex("x-own", "c-tri")
+        return a
+
+    def test_a_continued_conversation_gets_its_own_copy_in_a_third_app(self):
+        a = self.continued()
+        self.assertEqual(list(pairs.links(self.cx.find("x-own"))), ["claude"])
+        self.cx.append("x-own", amsg("codex work"))
+        self.ag.append(a, ag_user("agy ask"), ag_reply("agy work"))
+        res = sync.transfer("codex", "x-own", open_app=False, dst="antigravity")
+        new = res["target"]["id"]
+        self.assertEqual((res["action"], new != a), ("created", True))
+        self.assertEqual(self.ag.find(new).title, "⇄ Polish the prototype")
+        self.assertIn("2 updates", res["message"])  # what the other conversation never brought back
+        self.assertEqual(self.ag.notes, [])  # nothing was posted into the other conversation
+        # From then on it is linked like any other, and Claude keeps its own.
+        self.assertEqual(sync.transfer("codex", "x-own", open_app=False, dst="antigravity")["target"]["id"], new)
+        self.assertEqual(sync.transfer("claude", "c-tri", open_app=False, dst="antigravity")["target"]["id"], a)
+        self.assertEqual(len(self.ag.created), 2)
+
+    def test_until_then_progress_still_flows_and_unlinking_stops_it(self):
+        a = self.continued()
+        self.ag.append(a, ag_user("agy ask"), ag_reply("agy work"))
+        self.assertIn("agy work", pairs.pull("codex", "x-own")["context"])
+        pairs.unlink("codex", "x-own", "claude")
+        self.assertEqual(pairs.find_all("codex", "x-own"), [])
+        self.assertIsNotNone(pairs.find("claude", "c-tri", "antigravity"))
+
+    def test_a_later_import_is_not_shared_with_the_continued_conversation(self):
+        self.cx.add("x-own", PROJ_A, "Polish", [umsg("polish it")])
+        self.continue_in_codex("x-own", "c-tri")
+        a = sync.transfer("claude", "c-tri", open_app=False, dst="antigravity")["target"]["id"]
+        self.assertNotEqual(sync.transfer("codex", "x-own", open_app=False, dst="antigravity")["target"]["id"], a)
+
+    def test_saying_continue_in_an_imported_copy_keeps_it_one(self):
+        x = sync.transfer("claude", "c-tri", open_app=False, dst="codex")["target"]["id"]
+        a = sync.transfer("claude", "c-tri", open_app=False, dst="antigravity")["target"]["id"]
+        self.continue_in_codex(x, "c-tri")
+        self.assertEqual(sync.transfer("codex", x, open_app=False, dst="antigravity")["target"]["id"], a)
+
+    def test_links_from_older_versions_are_sorted_out_once(self):
+        a = self.continued()
+        claude_file(PROJ_A, "c-two", [user("second"), assistant(text("ok"))], title="Second")
+        x = sync.transfer("claude", "c-two", open_app=False, dst="codex")["target"]["id"]
+        a2 = sync.transfer("claude", "c-two", open_app=False, dst="antigravity")["target"]["id"]
+        ends = lambda p: frozenset(v["id"] for v in p.values() if isinstance(v, dict))
+        # as 0.2.5 wrote them: hand-overs minutes apart, closing right after the link
+        at = {frozenset(("c-tri", a)): 100, frozenset(("x-own", "c-tri")): 1000, frozenset(("x-own", a)): 1000.01,
+              frozenset(("c-two", x)): 2000, frozenset(("c-two", a2)): 3000, frozenset((x, a2)): 3000.01}
+        old = pairs.load()
+        self.assertEqual({ends(p) for p in old}, set(at))
+        for p in old:
+            for k in ("via", "borrowed", "through"):
+                p.pop(k, None)
+            p["linked_at"] = at[ends(p)]
+        pairs.save(old)
+        with mock.patch.object(codex, "import_history", return_value={"f": x}):
+            pairs.migrate()
+        by = {ends(p): p for p in pairs.load()}
+        self.assertEqual(by[frozenset(("x-own", "c-tri"))]["via"], "continue")
+        self.assertTrue(by[frozenset(("x-own", a))]["borrowed"])
+        self.assertEqual(by[frozenset(("x-own", a))]["through"], ["claude", "c-tri"])
+        self.assertEqual(by[frozenset((x, a2))]["via"], "closed")
+        self.assertNotIn("borrowed", by[frozenset((x, a2))])
+        self.assertEqual(by[frozenset(("c-tri", a))]["via"], "transfer")
+        self.assertNotEqual(sync.transfer("codex", "x-own", open_app=False, dst="antigravity")["target"]["id"], a)
+        self.assertEqual(sync.transfer("codex", x, open_app=False, dst="antigravity")["target"]["id"], a2)
+
     def test_unlink_one_app_keeps_the_other_link(self):
         from ccx import cli
         x = sync.transfer("claude", "c-tri", open_app=False, dst="codex")["target"]["id"]

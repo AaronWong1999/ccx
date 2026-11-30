@@ -242,8 +242,8 @@ Using [magpie](https://github.com/yetone/magpie)? This repository is also a magp
                    ⇄ menu bar + ccx CLI
 ```
 
-Each pair of linked conversations keeps track of how much each has received from the other. Add another app and ccx fills in the remaining links, so each destination gets new progress without resending what it already has. Your next message triggers the sync. Saying “continue X from …” links the conversation you are in to X; the ⇄ menu imports and links it in the chosen app. Claude, Codex and ZCode use native session imports; Antigravity starts with a condensed context message. Long history is condensed, and `read_session` can page through the rest.<br>
-每对关联的会话都记录“对面已经收到多少”。又有一个 app 加入时，ccx 会补齐其余关联，让每个去向收到新进展，已收到的不重复发送。你发下一条消息时触发同步。说“从 … 接着 X 干”，会关联当前对话；⇄ 菜单则在选定的 app 里导入并关联。Claude、Codex 和 ZCode 走原生会话导入，Antigravity 用一条压缩后的上下文消息开始。较长的历史会被压缩，其余内容可通过 `read_session` 分页补读。
+Each pair of linked conversations keeps track of how much each has received from the other. Add another app and ccx fills in the remaining links, so each destination gets new progress without resending what it already has. Your next message triggers the sync. Saying “continue X from …” links the conversation you are in to X, but that conversation stays its own: handing it to a third app makes a new conversation there rather than reopening X’s. The ⇄ menu imports and links it in the chosen app. Claude, Codex and ZCode use native session imports; Antigravity starts with a condensed context message. Long history is condensed, and `read_session` can page through the rest.<br>
+每对关联的会话都记录“对面已经收到多少”。又有一个 app 加入时，ccx 会补齐其余关联，让每个去向收到新进展，已收到的不重复发送。你发下一条消息时触发同步。说“从 … 接着 X 干”，会关联当前对话，但它仍是独立的对话：再转到第三个 app 时会新建对话，不会并入 X 在那边的对话。⇄ 菜单则在选定的 app 里导入并关联。Claude、Codex 和 ZCode 走原生会话导入，Antigravity 用一条压缩后的上下文消息开始。较长的历史会被压缩，其余内容可通过 `read_session` 分页补读。
 
 ## Updates · 更新
 

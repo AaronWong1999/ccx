@@ -5,6 +5,12 @@ Codex, Antigravity, ZCode). A conversation can be in one pair per other app, so 
 task that lives in all four is six pairs: every app's progress reaches the other
 three, each exactly once.
 
+How a pair came about is in its `via`: "transfer" (one is the imported copy of the
+other), "continue" (the user pulled a session into another conversation, which has
+its own subject) or "closed" (ccx filled in the third side of a triangle). A pair
+closed across a "continue" is `borrowed`: progress flows through it, but it is not
+where a hand-over goes, which makes a conversation of its own instead.
+
 Each side of a pair has a cursor: how many of that side's units have already
 been delivered to the other side. Syncing never edits a live session; the
 other side's new units are injected into the receiving conversation (by the
@@ -64,15 +70,42 @@ def find(tool: str, sid: str, other: Optional[str] = None) -> Optional[dict]:
     return next((p for p in ps if OTHER[tool] in p), ps[0] if ps else None)
 
 
-def link(a: dict, b: dict, tools: Tuple[str, str] = ("claude", "codex")) -> dict:
+def _ends(p: dict) -> set:
+    return {(t, p[t]["id"]) for t in tools_of(p)}
+
+
+def _without(pairs: List[dict], gone: List[dict]) -> List[dict]:
+    """`pairs` minus `gone`, and minus the borrowed pairs that came through one of them."""
+    ends = [_ends(g) for g in gone]
+
+    def hangs(p):
+        t = tuple(p.get("through") or ())
+        return bool(p.get("borrowed") and t) and any(t in e and (e - {t}) & _ends(p) for e in ends)
+    return [p for p in pairs if not any(p is g for g in gone) and not hangs(p)]
+
+
+def link(a: dict, b: dict, tools: Tuple[str, str] = ("claude", "codex"), via: str = "transfer",
+         through: Optional[Tuple[str, str]] = None, borrowed: bool = False) -> dict:
     """Pair two sessions (of the two `tools`, in that order), replacing any pair
     between those two apps either one was in.
     Each side: {"id", "cwd", "cursor"} (+ "size" for Codex)."""
     ta, tb = tools
-    pairs = [p for p in load() if not (ta in p and tb in p and (p[ta]["id"] == a["id"] or p[tb]["id"] == b["id"]))]
-    p = {ta: a, tb: b, "linked_at": time.time(), "synced_at": time.time()}
+    pairs = load()
+    p = {ta: a, tb: b, "linked_at": time.time(), "synced_at": time.time(), "via": via}
+    if borrowed:
+        p["borrowed"], p["through"] = True, list(through or ())
+    old = [q for q in pairs if ta in q and tb in q and (q[ta]["id"] == a["id"] or q[tb]["id"] == b["id"])]
+    same = next((q for q in old if _ends(q) == _ends(p)), None)
+    if same and via == "continue" and not same.get("borrowed"):
+        p["via"] = same.get("via", via)  # an imported copy stays one when the user says "continue" in it
+    pairs = [q for q in _without(pairs, [q for q in old if q is not same]) if q is not same]
     save(pairs + [p])
     return p
+
+
+def solid(p: Optional[dict]) -> bool:
+    """Both conversations of this pair are the same one, copied over by a hand-over."""
+    return bool(p) and p.get("via") != "continue" and not p.get("borrowed")
 
 
 def unlink(tool: str, sid: str, other: Optional[str] = None) -> List[dict]:
@@ -82,8 +115,51 @@ def unlink(tool: str, sid: str, other: Optional[str] = None) -> List[dict]:
     pairs = load()
     gone = [p for p in pairs if tool in p and p[tool]["id"] == sid and (other is None or other in p)]
     if gone:
-        save([p for p in pairs if not any(p is g for g in gone)])
+        save(_without(pairs, gone))
     return gone
+
+
+def _imported_copy(tool: str, sid: str, copies: set) -> bool:
+    if tool == "codex" and (not copies or sid in copies):
+        return True  # (no import history to be had: assume it is one)
+    s = lookup(tool, sid)
+    return not s or (s.title or "").startswith("⇄")
+
+
+def migrate():
+    """Pairs from before 0.2.6 don't say how they came about: work it out once."""
+    if all("via" in p for p in load()):
+        return
+    import fcntl
+    with open(STATE_DIR / "sync.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        pairs = load()
+        todo = sorted((p for p in pairs if "via" not in p), key=lambda p: p.get("linked_at", 0))
+        copies = set(codex.import_history().values()) if any("codex" in p for p in todo) else set()
+        for p in todo:
+            at, (m, n) = p.get("linked_at", 0), _ends(p)
+            paths = []
+            for q in pairs:
+                if q is p or m not in _ends(q) or q.get("linked_at", 0) >= at:
+                    continue
+                mid = next(iter(_ends(q) - {m}))
+                r = next((r for r in pairs if r is not p and _ends(r) == {mid, n} and r.get("linked_at", 0) < at), None)
+                if r:
+                    paths.append((max(q.get("linked_at", 0), r.get("linked_at", 0)), mid, q, r))
+            # close_triangle ran right after the link that completed the path.
+            paths = [x for x in paths if at - x[0] < 10]
+            if paths:
+                _, mid, q, r = min(paths, key=lambda x: x[0])
+                p["via"] = "closed"
+                if not (solid(q) and solid(r)):
+                    p["borrowed"], p["through"] = True, list(mid)
+                continue
+            # continue_from always recorded the goal of the session it read (the
+            # pair's second side), and neither side is a copy ccx made.
+            (first, second) = [k for k in p if k in TOOLS]
+            p["via"] = "continue" if "goal_sent" in p[second] \
+                and not any(_imported_copy(t, p[t]["id"], copies) for t in (first, second)) else "transfer"
+        save(pairs)
 
 
 def _update(pair: dict, tool: str, **fields):
@@ -122,20 +198,24 @@ def locate(sid: str, among=TOOLS) -> Optional[Session]:
 def close_triangle(a_tool: str, a_id: str, b_tool: str, b_id: str):
     """`a` and `b` were just linked. Every conversation `a` is also linked to in
     another app gets linked to `b` too, so all of the task's conversations stay in
-    sync. Each owes `b` exactly the progress it still owes `a`."""
+    sync. Each owes `b` exactly the progress it still owes `a`. Across a "continue"
+    the new pair is only borrowed (see the top of this file)."""
+    direct = find(a_tool, a_id, b_tool)
     for third in TOOLS:
         if third in (a_tool, b_tool):
             continue
         pa = find(a_tool, a_id, third)
         if not pa or cloud.is_claude(pa[third]["id"]) or cloud.is_codex(pa[third]["id"]):
             continue
-        if find(third, pa[third]["id"], b_tool) or find(b_tool, b_id, third):
+        borrowed = not (solid(pa) and solid(direct))
+        there = [p for p in (find(third, pa[third]["id"], b_tool), find(b_tool, b_id, third)) if p]
+        if any(borrowed or not p.get("borrowed") for p in there):
             continue
         try:
             b_side = side(b_tool, b_id)
         except RuntimeError:
             return
-        link(dict(pa[third]), b_side, tools=(third, b_tool))
+        link(dict(pa[third]), b_side, tools=(third, b_tool), via="closed", through=(a_tool, a_id), borrowed=borrowed)
 
 
 # --------------------------------------------------------------------- goal
@@ -365,7 +445,7 @@ def continue_from(here_tool: str, here_id: str, here_cwd: str, other_id: str, ot
     if other == "zcode":
         there["updated_at"] = s.mtime
     context = wrap(goal_note(g, other) + render([u for u in shown if u], other, FULL_BUDGET), s, here["cwd"], first=True)
-    link(here, there, tools=(here_tool, other))
+    link(here, there, tools=(here_tool, other), via="continue")
     close_triangle(other, s.id, here_tool, here_id)
     return {"from": other, "session": s.id, "title": s.title, "cwd": s.cwd,
             "context": context}
@@ -397,9 +477,12 @@ def pending(tool: str, sid: str, other: Optional[str] = None) -> Tuple[int, int]
 
 def links(s: Session) -> dict:
     """{other app: {"id", "status"}} for every app this session is linked in.
-    Status 'updated' means it has progress that partner hasn't received yet."""
+    Status 'updated' means it has progress that partner hasn't received yet.
+    Borrowed pairs aren't listed: a hand-over there makes a new conversation."""
     out, us = {}, None
     for pair in find_all(s.tool, s.id):
+        if pair.get("borrowed"):
+            continue
         other, mine = partner_tool(pair, s.tool), pair[s.tool]
         if s.tool == "antigravity":
             # Step counts come from Antigravity's summary table: the app needn't run.
