@@ -693,8 +693,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 ? L("Starts a new Antigravity conversation in this project with the condensed conversation; Antigravity answers once to confirm. They stay in sync from then on.",
                     "在 Antigravity 的这个项目下新开一个对话，带上压缩后的对话内容；Antigravity 会回复一句确认。之后两边自动同步。")
                 : to == "zcode" && link == nil
-                ? L("Imports the conversation into ZCode as its history, in this folder. ZCode lists it after a restart: ccx restarts ZCode right away when it is idle, and asks first when a ZCode task is running.",
-                    "把对话作为历史导入 ZCode 的这个文件夹。ZCode 重启后才会在列表里显示它：ZCode 空闲时 ccx 会立即帮你重启，有任务在跑时会先问你。")
+                ? L("Imports the conversation into ZCode as its history, in this folder. ZCode needs a restart to list it: ccx explains why and asks before restarting. If a ZCode task is running, it offers to restart when the task is done.",
+                    "把对话作为历史导入 ZCode 的这个文件夹。ZCode 需要重启才能在列表中显示它：ccx 会说明原因并在重启前询问你。有任务在跑时，可以选择任务完成后再重启。")
                 : link == nil
                 ? L("Import into \(appName(to)) and link the two; they stay in sync from then on", "导入到 \(appName(to)) 并关联，之后两边自动同步")
                 : L("Open the linked \(appName(to)) conversation; your next message there brings the new progress", "打开 \(appName(to)) 里关联的会话；在那边发一句话就会带上新进展")

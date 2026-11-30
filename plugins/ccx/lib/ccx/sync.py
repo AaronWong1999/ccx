@@ -333,9 +333,6 @@ ANTIGRAVITY_IMPORT_NOTE = (
     "saying you have the context from {app} and are ready, then wait for the user's next message.")
 
 
-ANTIGRAVITY_ACK_MODEL = "flash_lite"
-
-
 def _import_to_antigravity(src: Session) -> str:
     _, us = pairs.session_units(src.tool, src.id, include_imported=True)
     shown = [u for u in us if u]
@@ -343,11 +340,11 @@ def _import_to_antigravity(src: Session) -> str:
         raise RuntimeError(f"this {KIND[src.tool]} has no conversation to import")
     body = pairs.wrap(pairs.goal_note(pairs.goal(src.tool, src.id), src.tool)
                       + pairs.render(shown, src.tool, pairs.FULL_BUDGET), src, src.cwd, first=True)
-    # The light model only says "got it" (seconds, not a minute on the default
-    # model); the user's next message goes to the model they picked.
+    # Use a model Antigravity has actually loaded. The flash_lite tier can become
+    # an unknown placeholder when the app has only just started or signed in.
     cid = antigravity.new_conversation(src.cwd, _marked(src),
                                        body + "\n\n" + ANTIGRAVITY_IMPORT_NOTE.format(app=NAME[src.tool]),
-                                       model=ANTIGRAVITY_ACK_MODEL)
+                                       model=antigravity.ack_model())
     antigravity.wait_idle(cid)  # its one-line reply is part of the import, not progress to send back
     return cid
 
@@ -522,12 +519,9 @@ def transfer(tool: str, session_id: str, open_app: bool = True, dst: Optional[st
     if dst == "antigravity":
         res["message"] += _where_in_antigravity(target, src.cwd)
     if dst == "zcode" and open_app:
-        res["zcode"] = zcode.show(target, src.cwd)
+        zh = setting("language") == "zh"
+        res["zcode"] = zcode.show(target, src.cwd, zh)
         res["message"] += _where_in_zcode(target, res["zcode"])
-        if res["zcode"] == "busy" and zcode.ask_restart_when_idle(setting("language") == "zh"):
-            zcode.spawn_restart_when_idle(src.cwd)
-            res["message"] += L(" ccx restarts ZCode once its running task is done.",
-                                "ccx 会在那个任务完成后自动重启 ZCode。")
     if dst == "codex":
         # Save the pair before grouping: if grouping fails, retry repairs this
         # thread instead of importing another copy. Also repairs pre-0.0.9 pairs.
@@ -570,7 +564,7 @@ def transfer(tool: str, session_id: str, open_app: bool = True, dst: Optional[st
                 "Retry the transfer to open the same chat.",
                 "Codex 聊天已保存并关联。macOS 未能自动打开它，再次转移会打开同一条聊天。")
     elif open_app:
-        res["opened"] = res["zcode"] != "busy"
+        res["opened"] = res["zcode"] not in ("busy", "later", "waiting")
     return res
 
 
@@ -611,11 +605,15 @@ def _where_in_zcode(sid: str, how: str) -> str:
         where = L(f"\n\nLook for “{title}” after ZCode refreshes its task list.",
                   f"\n\nZCode 刷新任务列表后，查找「{title}」。")
     return where + {
-        "restarted": L(" ZCode was idle, so ccx restarted it on this folder to list the conversation.",
-                       "ZCode 当时空闲，ccx 已在这个文件夹上重启 ZCode，让它显示这个对话。"),
+        "restarted": L(" ZCode was idle, and you confirmed the restart needed to list the conversation.",
+                       "ZCode 当时空闲，你已确认重启；重启后任务列表就会显示这个对话。"),
+        "later": L(" ZCode wasn't restarted: its task list will show the conversation after you restart ZCode.",
+                   "没有重启 ZCode：你稍后重启 ZCode 后，任务列表就会显示这个对话。"),
         "busy": L(" A ZCode task is running, so ZCode wasn't restarted: the conversation shows in its list "
                   "after ZCode restarts.",
                   "ZCode 里有任务在运行，所以没有重启它：ZCode 重启后，任务列表里就会出现这个对话。"),
+        "waiting": L(" A ZCode task is running; ccx restarts ZCode once its running task is done.",
+                     "ZCode 里有任务在运行，ccx 会在那个任务完成后自动重启 ZCode。"),
     }.get(how, "")
 
 

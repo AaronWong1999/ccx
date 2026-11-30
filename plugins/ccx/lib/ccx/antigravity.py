@@ -388,12 +388,43 @@ def _run_agentapi(args: List[str], project: Optional[str] = None) -> dict:
     return d.get("response") or {}
 
 
+def available_models(timeout: float = 30) -> Optional[dict]:
+    """Loaded models; None when this Antigravity predates GetAvailableModels.
+    During startup and sign-in the list is empty: wait for it rather than letting
+    a model alias become an unknown placeholder."""
+    end = time.monotonic() + timeout
+    while True:
+        try:
+            return (rpc("GetAvailableModels", {}, launch=False, timeout=10).get("response") or {}).get("models") or {}
+        except RuntimeError as e:
+            if str(e).endswith(": 404"):
+                return None
+        if time.monotonic() >= end:
+            return {}
+        time.sleep(0.5)
+
+
+def ack_model() -> Optional[str]:
+    """A loaded light model for the import's one-line acknowledgement. Model tiers
+    are resolved too early while Antigravity starts: use a real model id instead.
+    An older app without the model-list RPC keeps the old tier; an empty list after
+    the wait means the default model, not a possibly unresolved alias."""
+    models = available_models()
+    if models is None:
+        return "flash_lite"
+    for key in ("gemini-3.1-flash-lite", "gemini-2.5-flash-lite"):
+        model = models.get(key) or {}
+        if model.get("model"):
+            return model["model"]
+    return None
+
+
 def new_conversation(cwd: str, title: str, prompt: str, model: Optional[str] = None) -> str:
     """Start a conversation in this folder's project with `prompt`; returns its id.
 
-    `model` (flash_lite, flash, pro or a model id) answers only this first turn:
-    the conversation's next message goes to whatever model the user has picked in
-    Antigravity. An agentapi that doesn't know the flag gets the default model."""
+    `model` answers only this first turn: the conversation's next message goes to
+    whatever model the user has picked in Antigravity. An agentapi that doesn't
+    know the flag gets the default model."""
     project = ensure_project(cwd)
     try:
         res = _run_agentapi(["new-conversation", f"--title={title}", *([f"--model={model}"] if model else []), prompt], project)

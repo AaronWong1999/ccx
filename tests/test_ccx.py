@@ -1708,6 +1708,7 @@ class FakeAntigravity:
         self.notes, self.refuse = [], False
         for name, fn in (("installed", lambda: True), ("find", self.find), ("sessions", self.sessions),
                          ("steps", self.steps), ("new_conversation", self.new_conversation),
+                         ("ack_model", lambda: None),
                          ("send_note", self.send_note),
                          ("wait_idle", lambda cid, timeout=90: len(self.convs[cid]["steps"])),
                          ("project_for", lambda cwd: {"id": "p1", "name": "proj", "folders": [cwd]}),
@@ -1729,6 +1730,23 @@ def ag_note(t, sender="ccx"):
 def ag_reply(t, calls=None):
     return {"type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE", "status": "CORTEX_STEP_STATUS_DONE",
             "plannerResponse": {"response": t, **({"toolCalls": calls} if calls else {})}}
+
+
+    def test_antigravity_waits_for_its_model_list_and_uses_a_loaded_model(self):
+        replies = iter(({"response": {}}, {"response": {"models": {"gemini-3.1-flash-lite": {"model": "MODEL_PLACEHOLDER_M50"}}}}))
+        monotonic = iter((0.0, 0.0, 1.0))
+        with mock.patch.object(antigravity, "rpc", side_effect=lambda *a, **kw: next(replies)), \
+             mock.patch.object(antigravity.time, "monotonic", side_effect=lambda: next(monotonic)), \
+             mock.patch.object(antigravity.time, "sleep") as nap:
+            self.assertEqual(antigravity.available_models(), {"gemini-3.1-flash-lite": {"model": "MODEL_PLACEHOLDER_M50"}})
+            nap.assert_called_once_with(0.5)
+        for models, expected in (({}, None),
+                                 ({"gemini-2.5-flash-lite": {"model": "MODEL_GOOGLE_GEMINI_2_5_FLASH_LITE"}}, "MODEL_GOOGLE_GEMINI_2_5_FLASH_LITE"),
+                                 ({"gemini-3.1-flash-lite": {}}, None), (None, "flash_lite")):
+            with self.subTest(models=models), mock.patch.object(antigravity, "available_models", return_value=models):
+                self.assertEqual(antigravity.ack_model(), expected)
+        with mock.patch.object(antigravity, "rpc", side_effect=RuntimeError("Antigravity refused GetAvailableModels: 404")):
+            self.assertIsNone(antigravity.available_models())
 
 
 class ThreeApps(Base):
@@ -1778,7 +1796,7 @@ class ThreeApps(Base):
     def test_claude_to_antigravity_imports_once_then_syncs_both_ways(self):
         first = sync.transfer("claude", "c-tri", open_app=False, dst="antigravity")
         self.assertEqual(first["action"], "created")
-        self.assertEqual(self.ag.models, ["flash_lite"])  # the light model only acknowledges the import
+        self.assertEqual(self.ag.models, [None])  # use the model Antigravity has actually loaded
         cid = first["target"]["id"]
         prompt = self.ag.convs[cid]["steps"][0]["userInput"]["userResponse"]
         self.assertIn("parser built", prompt)
@@ -2320,20 +2338,56 @@ class ZCodeApp(Base):
         self.assertEqual(zcode.show("sess_s", PROJ_A), "launched")
         self.assertEqual(json.loads(zcode.SETTINGS.read_text())["lastActiveWorkspace"]["workspacePath"], os.path.realpath(PROJ_A))
         self.assertEqual(self.zc.calls, ["open"])
-        # open and idle: quit, then open on the folder
+        # open and idle: explain, then quit and open on the folder
         self.zc.running, self.zc.calls = True, []
-        self.assertEqual(zcode.show("sess_s", PROJ_A), "restarted")
+        with mock.patch.object(zcode, "ask_restart", return_value=True):
+            self.assertEqual(zcode.show("sess_s", PROJ_A), "restarted")
         self.assertEqual(self.zc.calls, ["quit", "open"])
-        # open and working: nothing is touched
+        # open and working: nothing is touched without a later-restart agreement
         self.zc.running, self.zc.calls = True, []
         self.zc.say("sess_s", "assistant", zt("work"), done=False)
         self.assertTrue(zcode.busy())
-        self.assertEqual(zcode.show("sess_s", PROJ_A), "busy")
+        with mock.patch.object(zcode, "ask_restart_when_idle", return_value=False):
+            self.assertEqual(zcode.show("sess_s", PROJ_A), "busy")
         self.assertEqual(self.zc.calls, [])
         # already in its list: just brought forward
         self.zc.sql("insert into tasks(task_id) values ('sess_s')", path=zcode.TASKS)
         self.assertEqual(zcode.show("sess_s", PROJ_A), "listed")
         self.assertEqual(self.zc.calls, ["open"])
+
+    def test_show_explains_and_asks_before_restarting(self):
+        self.zc.add("sess_s", PROJ_A, "Show")
+        self.zc.running = True
+        with mock.patch.object(zcode, "ask_restart", return_value=False) as ask:
+            self.assertEqual(zcode.show("sess_s", PROJ_A, zh=True), "later")
+        ask.assert_called_once_with(True)
+        self.assertEqual(self.zc.calls, [])
+        self.assertTrue(zcode.find("sess_s"))  # the saved import is kept
+        with mock.patch.object(zcode, "ask_restart", return_value=True):
+            self.assertEqual(zcode.show("sess_s", PROJ_A), "restarted")
+        self.assertEqual(self.zc.calls, ["quit", "open"])
+
+    def test_an_idle_zcode_restart_is_announced_or_left_to_the_user(self):
+        self.zc.running = True
+        with mock.patch.object(zcode, "ask_restart", return_value=False), \
+             mock.patch.object(sync, "setting", return_value="zh"), \
+             mock.patch("ccx.common.setting", return_value="zh"):
+            res = sync.transfer("claude", "c-zc", open_app=True, dst="zcode")
+        self.assertEqual(res["zcode"], "later")
+        self.assertIn("稍后重启 ZCode", res["message"])
+        self.assertFalse(res["opened"])
+        self.assertEqual(self.zc.calls, [])
+
+    def test_restart_dialog_explains_the_saved_import(self):
+        for zh, text, yes in ((True, "对话已导入并保存", "现在重启"), (False, "imported and saved", "Restart now")):
+            with self.subTest(zh=zh), mock.patch.object(zcode.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                run.return_value.stdout = f"button returned:{yes}"
+                self.assertTrue(zcode.ask_restart(zh))
+                script = run.call_args.args[0][-1]
+                decoded = script.encode().decode("unicode_escape")
+                self.assertIn(text, decoded)
+                self.assertIn(yes, decoded)
 
     def test_zcode_runs_stay_out_of_the_dock(self):
         # ZCode's agent renames its process, which on macOS checks it in as a
@@ -2398,7 +2452,8 @@ class ZCodeApp(Base):
         with mock.patch.object(zcode, "ask_restart_when_idle", return_value=True) as ask, \
              mock.patch.object(zcode, "spawn_restart_when_idle") as spawn:
             res = sync.transfer("claude", "c-zc", open_app=True, dst="zcode")
-        self.assertEqual(res["zcode"], "busy")
+        self.assertEqual(res["zcode"], "waiting")
+        self.assertIn("restarts ZCode once", res["message"])
         ask.assert_called_once()
         spawn.assert_called_once_with(PROJ_A)
         self.assertFalse(res["opened"])

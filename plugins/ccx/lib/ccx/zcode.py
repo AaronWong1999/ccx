@@ -478,21 +478,27 @@ def restart(cwd: Optional[str] = None) -> bool:
     return open_app()
 
 
-def show(sid: str, cwd: str) -> str:
+def show(sid: str, cwd: str, zh: bool = False, wait: bool = True) -> str:
     """Bring ZCode up with the conversation in its list. Returns what happened:
     'listed' (it was already there; ZCode is opened), 'launched' (ZCode was
-    closed and opens on the folder), 'restarted' (ZCode was idle and was
-    restarted on the folder), or 'busy' (ZCode is working on something: nothing
-    was done, the caller asks the user)."""
+    closed and opens on the folder), 'restarted' (ZCode was idle and the user
+    confirmed a restart), 'later' (the user chose to restart it later), or 'busy'
+    (ZCode is working on something: `wait` lets the caller offer a later restart)."""
     if listed(sid):
         open_app()
         return "listed"
     if not running():
         restart(cwd)
         return "launched"
-    if busy():
-        return "busy"
-    return "restarted" if restart(cwd) else "busy"
+    busy_before = busy()
+    # Check again after the prompt: starting a task while it is open must not
+    # make ccx interrupt it with a restart the user agreed to earlier.
+    if not busy_before and ask_restart(zh):
+        return "restarted" if not busy() and restart(cwd) else "busy"
+    if busy_before and wait and ask_restart_when_idle(zh):
+        spawn_restart_when_idle(cwd)
+        return "waiting"
+    return "busy" if busy_before else "later"
 
 
 def restart_when_idle(cwd: Optional[str] = None, timeout: float = 4 * 3600, every: float = 10) -> bool:
@@ -505,6 +511,18 @@ def restart_when_idle(cwd: Optional[str] = None, timeout: float = 4 * 3600, ever
     return False
 
 
+def ask_restart(zh: bool) -> bool:
+    """Explain an otherwise surprising automatic restart before it happens."""
+    if zh:
+        msg = "对话已导入并保存。ZCode 需要重启一次，任务列表才会显示它。\n\n现在没有任务在运行。要现在重启 ZCode 吗？"
+        yes, no = "现在重启", "稍后自己重启"
+    else:
+        msg = ("The conversation is imported and saved. ZCode needs one restart before its task list shows it."
+               "\n\nNo ZCode task is running. Restart ZCode now?")
+        yes, no = "Restart now", "I'll restart it later"
+    return _dialog(msg, yes, no)
+
+
 def ask_restart_when_idle(zh: bool) -> bool:
     """A native dialog: ZCode is busy; restart it once it's done? True = yes."""
     if zh:
@@ -514,6 +532,10 @@ def ask_restart_when_idle(zh: bool) -> bool:
         msg = ("A ZCode task is running. The imported conversation shows in ZCode's task list after ZCode restarts."
                "\n\nRestart ZCode automatically once the task is done?")
         yes, no = "Restart when done", "I'll restart it later"
+    return _dialog(msg, yes, no)
+
+
+def _dialog(msg: str, yes: str, no: str) -> bool:
     script = (f'display dialog {json.dumps(msg)} with title "ccx" buttons {{{json.dumps(no)}, {json.dumps(yes)}}} '
               f'default button {json.dumps(yes)} giving up after 120')
     try:
