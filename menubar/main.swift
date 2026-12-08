@@ -270,9 +270,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if CommandLine.arguments.contains("--selftest") || CommandLine.arguments.contains("--selftest-resets") {
                         self.dump(self.menu, 0)
                         if CommandLine.arguments.contains("--selftest-resets") {
-                            self.usageShowResets = false
-                            self.rebuild()
-                            print("-- toggling back to remaining --")
+                            if let item = self.menu.items.first(where: { $0.action == #selector(App.toggleUsageView(_:)) }) {
+                                self.toggleUsageView(item)
+                            }
+                            print("-- clicked quota row; toggled back to remaining --")
                             self.dump(self.menu, 0)
                         }
                         exit(self.data == nil ? 1 : 0)
@@ -307,12 +308,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// "Claude is close to its 5-hour limit · 92% used · resets 17:00" and the like.
     func usageText(_ name: String, _ w: Usage.Window) -> (title: String, detail: String) {
-        let at = resetTime(w)
         if w.level == "limit" {
+            let at = w.window == "weekly" ? weekResetTime(w) : resetTime(w)
             let title = w.window == "weekly" ? L("\(name)'s weekly limit is used up", "\(name) 的每周额度用完了")
                                              : L("\(name)'s 5-hour limit is used up", "\(name) 的 5 小时额度用完了")
-            return (title, w.resets_at_epoch == nil ? "" : L("resets \(weekResetTime(w))", "\(weekResetTime(w)) 重置"))
+            return (title, w.resets_at_epoch == nil ? "" : L("resets \(at)", "\(at) 重置"))
         }
+        let at = resetTime(w)
         let used = w.used_percentage.map { L("\(Int($0.rounded()))% used, ", "已用 \(Int($0.rounded()))%，") } ?? ""
         return (L("\(name) is close to its 5-hour limit", "\(name) 快到 5 小时上限了"), used + L("resets \(at)", "\(at) 重置"))
     }
@@ -329,7 +331,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// all three at a glance, always as what is left, so the number can't be misread.
     /// Clicking the row switches it to the reset times: the 5-hour reset, and the
     /// weekly reset at the end (the one that matters when a week is used up).
-    func usageSummary(_ u: Usage) -> NSMenuItem? {
+    func usageSummaryText(_ u: Usage) -> (title: String, tip: String)? {
         let none = Usage.Window(level: "unknown", used_percentage: nil, resets_at_epoch: nil,
                                 weekly_used_percentage: nil, weekly_resets_at_epoch: nil, stale: nil, window: nil)
         let allApps = ["claude", "codex", "antigravity"]
@@ -363,23 +365,36 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return "\(appName(app)) \(v)"
         }
-        let body = parts.joined(separator: usageShowResets ? "\n" : " · ")
-        let title = L("5-hour quota left", "5 小时剩余额度") + hint + "\n" + body
-        let item = NSMenuItem(title: title, action: #selector(toggleUsageView), keyEquivalent: "")
-        item.target = self
-        item.attributedTitle = NSAttributedString(string: title, attributes: [
+        // Both views have the same number of lines, so the open menu can update
+        // in place without macOS keeping the old row height.
+        let title = L("5-hour quota left", "5 小时剩余额度") + hint + "\n" + parts.joined(separator: "\n")
+        let tip = usageShowResets
+            ? L("Show remaining quota", "显示剩余额度")
+            : L("Show reset times: 5-hour, then weekly", "显示重置时间：5 小时，然后本周")
+        return (title, tip)
+    }
+
+    func updateUsageSummary(_ item: NSMenuItem, _ u: Usage) {
+        guard let text = usageSummaryText(u) else { return }
+        item.attributedTitle = NSAttributedString(string: text.title, attributes: [
             .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
             .foregroundColor: NSColor.secondaryLabelColor,
         ])
-        item.toolTip = usageShowResets
-            ? L("Show remaining quota", "显示剩余额度")
-            : L("Show reset times: 5-hour, then weekly", "显示重置时间：5 小时，然后本周")
+        item.toolTip = text.tip
+    }
+
+    func usageSummary(_ u: Usage) -> NSMenuItem? {
+        guard usageSummaryText(u) != nil else { return nil }
+        let item = NSMenuItem(title: "", action: #selector(toggleUsageView(_:)), keyEquivalent: "")
+        item.target = self
+        updateUsageSummary(item, u)
         return item
     }
 
-    @objc func toggleUsageView() {
+    @objc func toggleUsageView(_ sender: NSMenuItem) {
+        guard let u = usage else { return }
         usageShowResets.toggle()
-        rebuild()
+        updateUsageSummary(sender, u)
     }
 
     /// Notify once when an app's 5-hour window is nearly used up and once when it is

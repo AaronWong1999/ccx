@@ -441,6 +441,16 @@ class Interfaces(Base):
         self.assertEqual(sorted(p.name for p in (root / "packaging/codex-directory/skills").iterdir()),
                          ["from-antigravity", "from-claude", "from-zcode", "to-antigravity", "to-claude", "to-zcode"])
 
+    def test_every_plugin_manifest_matches_the_release(self):
+        # ZCode reads .zcode-plugin/plugin.json: left behind, its plugin stays on
+        # the old version and `plugins update` reports it as already up to date.
+        root = Path(__file__).resolve().parents[1]
+        from ccx import __version__
+        for rel in ("plugins/ccx/.claude-plugin/plugin.json", "plugins/ccx/.codex-plugin/plugin.json",
+                    "plugins/ccx/.zcode-plugin/plugin.json", "packaging/codex-directory/.codex-plugin/plugin.json"):
+            with self.subTest(manifest=rel):
+                self.assertEqual(json.loads((root / rel).read_text())["version"], __version__)
+
     def test_hook_injects_only_for_paired_sessions(self):
         claude_file(PROJ_A, "c-hook", [user("hi")], title="hook")
         self.cx.add("x-hook", PROJ_A, "hook", [umsg("hi")])
@@ -2448,6 +2458,36 @@ class ZCodeApp(Base):
             self.assertEqual(install.needs_setup(), [])
             install.ZCODE_STAMP.write_text("9.9.8")  # an update is pending too
             self.assertEqual(install.needs_setup(), ["zcode"])
+
+    def test_a_zcode_plugin_update_falls_back_to_a_forced_reinstall(self):
+        # `plugins update` only moves forward, and a non-interactive shell is not
+        # allowed to uninstall without `--force`: without it the plugin stays old.
+        from ccx import install
+        install.ZCODE_STAMP.unlink(missing_ok=True)
+        self.addCleanup(install.ZCODE_STAMP.unlink, missing_ok=True)
+        self.zc.running = False
+        with mock.patch.object(zcode, "run_cli", return_value=(0, "")) as cli, \
+             mock.patch.object(zcode, "plugin_version", side_effect=["9.9.8", "9.9.8", "9.9.9"]), \
+             mock.patch.object(install, "repo_version", return_value="9.9.9"):
+            self.assertTrue(install.setup_zcode("/src", quiet=True))
+        calls = [c.args[0] for c in cli.call_args_list]
+        self.assertIn(["plugins", "update", "ccx@ccx"], calls)
+        self.assertIn(["plugins", "uninstall", "ccx@ccx", "--keep-data", "--force"], calls)
+        self.assertIn(["plugins", "install", "ccx@ccx"], calls)
+        self.assertIn(["plugins", "enable", "ccx@ccx"], calls)
+
+    def test_a_zcode_plugin_update_that_takes_needs_no_reinstall(self):
+        from ccx import install
+        install.ZCODE_STAMP.unlink(missing_ok=True)
+        self.addCleanup(install.ZCODE_STAMP.unlink, missing_ok=True)
+        self.zc.running = False
+        with mock.patch.object(zcode, "run_cli", return_value=(0, "")) as cli, \
+             mock.patch.object(zcode, "plugin_version", side_effect=["9.9.8", "9.9.9"]), \
+             mock.patch.object(install, "repo_version", return_value="9.9.9"):
+            self.assertTrue(install.setup_zcode("/src", quiet=True))
+        calls = [c.args[0] for c in cli.call_args_list]
+        self.assertIn(["plugins", "update", "ccx@ccx"], calls)
+        self.assertNotIn(["plugins", "uninstall", "ccx@ccx", "--keep-data", "--force"], calls)
 
     def test_the_settings_file_is_left_alone_while_zcode_runs(self):
         self.zc.running = True

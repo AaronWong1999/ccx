@@ -266,8 +266,14 @@ def setup_zcode(source: str, quiet: bool = False) -> bool:
     want = repo_version()
     got = zcode.plugin_version()
     if got != want:
+        code, out = zcode.run_cli(["plugins", "update", "ccx@ccx"], 300)
+        got = zcode.plugin_version()
+    if got != want:
+        # `update` only moves forward and never crosses a manifest it has already
+        # cached, and a non-interactive shell refuses to uninstall without
+        # `--force` (ZCode asks for confirmation itself when it can).
         if got:
-            zcode.run_cli(["plugins", "uninstall", "ccx@ccx", "--keep-data"], 120)
+            zcode.run_cli(["plugins", "uninstall", "ccx@ccx", "--keep-data", "--force"], 120)
         code, out = zcode.run_cli(["plugins", "install", "ccx@ccx"], 300)
         zcode.run_cli(["plugins", "enable", "ccx@ccx"], 60)
         got = zcode.plugin_version()
@@ -515,7 +521,8 @@ def uninstall(purge: bool = False) -> int:
         pass
     shutil.rmtree(antigravity.PLUGIN_DIR, ignore_errors=True)
     if zcode.installed():
-        zcode.run_cli(["plugins", "uninstall", "ccx@ccx"], 120)
+        # ZCode refuses to uninstall without confirmation in a non-interactive shell.
+        zcode.run_cli(["plugins", "uninstall", "ccx@ccx", "--force"], 120)
         zcode.run_cli(["plugins", "marketplace", "remove", "ccx"], 60)
     ZCODE_STAMP.unlink(missing_ok=True)
     autostart(False)
