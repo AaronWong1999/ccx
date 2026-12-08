@@ -75,9 +75,10 @@ def _epoch(value) -> Optional[float]:
 
 
 def _window(pct, resets, source: str, now: float, limit_hit=False, near: Optional[bool] = None,
-            weekly=False) -> dict:
+            weekly=False, week_pct=None, week_resets=None) -> dict:
     """One app's 5-hour window: ok, near (>= NEAR %), limit, or unknown."""
     resets = _epoch(resets)
+    week_resets = _epoch(week_resets)
     if resets is not None and resets <= now:
         lvl = "unknown"  # the window it describes is already over
     elif limit_hit or (pct is not None and pct >= 100):
@@ -87,6 +88,10 @@ def _window(pct, resets, source: str, now: float, limit_hit=False, near: Optiona
     else:
         lvl = "ok" if pct is not None or near is not None else "unknown"
     w = {"level": lvl, "used_percentage": pct, "resets_at_epoch": int(resets) if resets else None, "source": source}
+    if isinstance(week_pct, (int, float)):
+        w["weekly_used_percentage"] = week_pct
+    if week_resets is not None and week_resets > now:
+        w["weekly_resets_at_epoch"] = int(week_resets)
     if weekly:
         w["window"] = "weekly"  # the weekly limit, not the 5-hour one, is what ran out
     return w
@@ -138,11 +143,14 @@ def codex_app(now: float) -> Dict[str, dict]:
     if not isinstance(rl, dict):
         return {}
     five, week = rl.get("primary") or {}, rl.get("secondary") or {}
-    if (week.get("usedPercent") or 0) >= 100:  # out for the week: that reset is the one that matters
-        return {"codex": _window(100, week.get("resetsAt"), "codex", now, weekly=True)}
+    week_pct, week_at = week.get("usedPercent"), week.get("resetsAt")
+    if (week_pct or 0) >= 100:  # out for the week: that reset is the one that matters
+        return {"codex": _window(100, week_at, "codex", now, weekly=True,
+                                 week_pct=week_pct, week_resets=week_at)}
     if five.get("usedPercent") is None:
         return {}
-    return {"codex": _window(five["usedPercent"], five.get("resetsAt"), "codex", now)}
+    return {"codex": _window(five["usedPercent"], five.get("resetsAt"), "codex", now,
+                             week_pct=week_pct, week_resets=week_at)}
 
 
 def _last_good(name: str, value):
@@ -179,11 +187,15 @@ def antigravity_app(now: float) -> Dict[str, dict]:
                 buckets[b["bucketId"]] = b
     used = lambda b: round((1 - float(b.get("remainingFraction") or 0)) * 100, 1)
     week, five = buckets.get("gemini-weekly"), buckets.get("gemini-5h")
-    if week and used(week) >= 100 and (_epoch(week.get("resetTime")) or 0) > now:
-        return {"antigravity": _window(100, week.get("resetTime"), "antigravity", now, weekly=True)}
+    week_pct = used(week) if week else None
+    week_at = week.get("resetTime") if week else None
+    if week and week_pct >= 100 and (_epoch(week_at) or 0) > now:
+        return {"antigravity": _window(100, week_at, "antigravity", now, weekly=True,
+                                       week_pct=week_pct, week_resets=week_at)}
     if not five:
         return {}
-    return {"antigravity": _window(used(five), five.get("resetTime"), "antigravity", now)}
+    return {"antigravity": _window(used(five), five.get("resetTime"), "antigravity", now,
+                                   week_pct=week_pct, week_resets=week_at)}
 
 
 def claude_code(now: float) -> Dict[str, dict]:
@@ -196,12 +208,19 @@ def claude_code(now: float) -> Dict[str, dict]:
     me = (d.get("oauthAccount") or {}).get("accountUuid")
     if me and c.get("accountUuid") and c["accountUuid"] != me:
         return {}
-    if not 0 <= now - c["fetchedAtMs"] / 1000 < CLAUDE_CACHE_FRESH:
+    age = now - c["fetchedAtMs"] / 1000
+    # Claude Code only refreshes this while it is in use. A reading older than an
+    # hour is stale, but still the last official one: show it rather than "unknown",
+    # and keep asking the other sources for anything newer.
+    if age < 0 or age >= 24 * 3600:
         return {}
     u = c.get("utilization") or {}
     five, week = u.get("five_hour") or {}, u.get("seven_day") or {}
-    return _claude_window(five.get("utilization"), five.get("resets_at"), week.get("utilization"),
-                          week.get("resets_at"), "claude-code", now)
+    found = _claude_window(five.get("utilization"), five.get("resets_at"), week.get("utilization"),
+                           week.get("resets_at"), "claude-code", now)
+    if age >= CLAUDE_CACHE_FRESH and "claude" in found:
+        found["claude"]["stale"] = True
+    return found
 
 
 RESETS = re.compile(r"resets (.+?)(?: \(([^)]+)\))?\s*$")
@@ -243,7 +262,8 @@ def claude_sessions(now: float) -> Dict[str, dict]:
     resets = _reset_time(text, at) or (None if weekly else at + 5 * 3600)
     if resets is None and now - at > 5 * 3600:
         return {}  # no reset time we can read: assume a 5-hour window at most
-    return {"claude": _window(100, resets, "claude", now, limit_hit=True, weekly=weekly)}
+    return {"claude": _window(100, resets, "claude", now, limit_hit=True, weekly=weekly,
+                             week_resets=resets if weekly else None)}
 
 
 # ---------------------------------------------------------------- usage tools
@@ -267,11 +287,13 @@ def abtop(now: float) -> Dict[str, dict]:
         if app not in ("claude", "codex"):
             continue
         week = r.get("seven_day_pct")
+        week_at = r.get("seven_day_resets_at") or None
         if week is not None and week >= 100 and r.get("seven_day_window_minutes") in (None, 10080):
-            found[app] = _window(100, r.get("seven_day_resets_at") or None, "abtop", now, weekly=True)
+            found[app] = _window(100, week_at, "abtop", now, weekly=True, week_pct=week, week_resets=week_at)
         elif r.get("five_hour_pct") is not None and r.get("five_hour_window_minutes") in (None, 300):
             # resets_at 0 means abtop doesn't know it
-            found[app] = _window(r["five_hour_pct"], r.get("five_hour_resets_at") or None, "abtop", now)
+            found[app] = _window(r["five_hour_pct"], r.get("five_hour_resets_at") or None, "abtop", now,
+                                 week_pct=week, week_resets=week_at)
     return found
 
 
@@ -285,11 +307,14 @@ def _read_json(path: Path):
 def _claude_window(five, five_reset, week, week_reset, source: str, now: float) -> Dict[str, dict]:
     """Claude's window from a status line's copy of the official limits: the weekly
     one when it is used up, else the 5-hour one."""
-    if isinstance(week, (int, float)) and week >= 100:
-        return {"claude": _window(100, week_reset, source, now, weekly=True)}
+    week_ok = isinstance(week, (int, float))
+    if week_ok and week >= 100:
+        return {"claude": _window(100, week_reset, source, now, weekly=True,
+                                  week_pct=week, week_resets=week_reset)}
     if not isinstance(five, (int, float)):
         return {}
-    return {"claude": _window(five, five_reset, source, now)}
+    return {"claude": _window(five, five_reset, source, now,
+                              week_pct=week if week_ok else None, week_resets=week_reset)}
 
 
 def claude_hud(now: float) -> Dict[str, dict]:
@@ -393,6 +418,8 @@ def magpie(now: float) -> Dict[str, dict]:
         w = _claude_window(five.get("used"), five.get("resetsAt"), week.get("used"), week.get("resetsAt"), "magpie", now)
         if w:
             found[app] = w["claude"]
+            if app == "codex":
+                found[app]["source"] = "magpie"
     return found
 
 
@@ -428,8 +455,8 @@ def ccusage(now: float) -> Dict[str, dict]:
                               near=status["status"] in ("warning", "exceeds"))}
 
 
-# Most exact first. Built in for Claude only reports a hit limit, so the tools,
-# which can also see it coming, are asked when it hasn't been hit.
+# Most exact first. A stale Claude Code reading is kept only until a fresher
+# source reports the same account.
 SOURCES = (codex_app, antigravity_app, claude_sessions, claude_code, codexbar, abtop, claude_hud, claude_statusbar, agent_sessions, magpie, ccstatusline, ccometixline,
            claude_monitor, ccusage)
 
@@ -457,10 +484,14 @@ def usage(now: Optional[float] = None) -> dict:
     now = time.time() if now is None else now
     found: Dict[str, dict] = {}
     for source in SOURCES:
-        if all(found.get(a, {}).get("level", "unknown") != "unknown" for a in APPS):
+        if all(found.get(a, {}).get("level", "unknown") != "unknown" and not found.get(a, {}).get("stale")
+               for a in APPS):
             break
         for app, w in source(now).items():
-            if found.get(app, {}).get("level", "unknown") == "unknown":
+            have = found.get(app)
+            if have is None or have.get("level", "unknown") == "unknown" or \
+                    (have.get("stale") and w.get("level", "unknown") != "unknown"
+                     and w.get("used_percentage") is not None):
                 found[app] = w
     if not found:
         return {"available": False}

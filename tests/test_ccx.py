@@ -1417,13 +1417,38 @@ class Usage(Base):
         self.claude_cache(3)
         c = self.u.usage()["claude"]
         self.assertEqual((c["level"], c["used_percentage"], c["source"]), ("ok", 3, "claude-code"))
+        self.assertNotIn("stale", c)
+        self.assertEqual(c["weekly_used_percentage"], 0)
+        self.assertIsNotNone(c.get("weekly_resets_at_epoch"))
         self.claude_cache(93)
         self.assertEqual(self.u.usage()["claude"]["level"], "near")
         self.claude_cache(40, week=100)
-        self.assertEqual(self.u.usage()["claude"].get("window"), "weekly")
-        for stale in ({"age": 2 * 3600}, {"account": "someone-else"}):  # old, or another account's
-            self.claude_cache(50, **stale)
-            self.assertNotIn("claude", self.u.usage())
+        wk = self.u.usage()["claude"]
+        self.assertEqual((wk["level"], wk.get("window")), ("limit", "weekly"))
+        self.assertEqual(wk["weekly_resets_at_epoch"], wk["resets_at_epoch"])
+        # Older than an hour but under a day: Claude Code is not running, so its
+        # last official reading still shows, marked stale for any fresher source.
+        self.claude_cache(50, age=2 * 3600)
+        c = self.u.usage()["claude"]
+        self.assertEqual((c["used_percentage"], c["source"], c.get("stale")), (50, "claude-code", True))
+        self.claude_cache(50, age=25 * 3600)
+        self.assertNotIn("claude", self.u.usage())  # a day old: no longer shown
+        self.claude_cache(50, account="someone-else")
+        self.assertNotIn("claude", self.u.usage())  # another account's reading
+
+    def test_weekly_reset_times_are_carried(self):
+        self.codex_window(20, week=30)
+        w = self.u.usage()["codex"]
+        self.assertEqual((w["used_percentage"], w["weekly_used_percentage"]), (20, 30))
+        self.assertGreater(w["weekly_resets_at_epoch"], w["resets_at_epoch"])
+        self.codex_window(20, week=100)
+        w = self.u.usage()["codex"]
+        self.assertEqual((w["level"], w.get("window")), ("limit", "weekly"))
+        self.assertEqual(w["weekly_resets_at_epoch"], w["resets_at_epoch"])
+        self.ag_window(0.5, week_left=0.25)
+        a = self.u.usage()["antigravity"]
+        self.assertEqual((a["used_percentage"], a["weekly_used_percentage"]), (50.0, 75.0))
+        self.assertIsNotNone(a.get("weekly_resets_at_epoch"))
 
     def test_installed_apps_without_a_reading_are_listed(self):
         self.codex_window(10)

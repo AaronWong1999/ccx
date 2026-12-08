@@ -96,6 +96,9 @@ struct Usage: Decodable {
         let level: String             // ok | near | limit | unknown
         let used_percentage: Double?
         let resets_at_epoch: Int?
+        let weekly_used_percentage: Double?
+        let weekly_resets_at_epoch: Int?
+        let stale: Bool?
         let window: String?           // "weekly" when the weekly limit is what ran out
     }
     struct Session: Decodable { let id: String; let title: String }
@@ -129,6 +132,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var lastError: String?
     var menuOpen = false
     var needsRebuild = false
+    var usageShowResets = false          // the quota row: remaining %, or reset times
 
     var ccx: String {
         if let p = Bundle.main.object(forInfoDictionaryKey: "CCXPath") as? String,
@@ -174,6 +178,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         menu.autoenablesItems = false
         item.menu = menu
+        if CommandLine.arguments.contains("--selftest-resets") { usageShowResets = true }
         if clickTest { runClickTest(); return }
         if firstInstall && !CommandLine.arguments.contains("--selftest") {
             configureFolderAccess()
@@ -262,7 +267,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.run(["autostart", "status"]) { c, _, _ in
                     self.autostartOn = c == 0
                     self.rebuild()
-                    if CommandLine.arguments.contains("--selftest") { self.dump(self.menu, 0); exit(self.data == nil ? 1 : 0) }
+                    if CommandLine.arguments.contains("--selftest") || CommandLine.arguments.contains("--selftest-resets") {
+                        self.dump(self.menu, 0)
+                        if CommandLine.arguments.contains("--selftest-resets") {
+                            self.usageShowResets = false
+                            self.rebuild()
+                            print("-- toggling back to remaining --")
+                            self.dump(self.menu, 0)
+                        }
+                        exit(self.data == nil ? 1 : 0)
+                    }
                 }
             }
         }
@@ -272,11 +286,23 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func near(_ w: Usage.Window?) -> Bool { ["near", "limit"].contains(w?.level ?? "") }
 
+    func resetDate(_ e: Int?) -> String {
+        guard let e = e else { return "?" }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "MM-dd HH:mm"
+        return f.string(from: Date(timeIntervalSince1970: TimeInterval(e)))
+    }
+
     func resetTime(_ w: Usage.Window) -> String {
         guard let e = w.resets_at_epoch else { return "?" }
         let f = DateFormatter()
         f.dateFormat = "HH:mm"
         return f.string(from: Date(timeIntervalSince1970: TimeInterval(e)))
+    }
+
+    func weekResetTime(_ w: Usage.Window) -> String {
+        (w.window == "weekly" ? resetTime(w) : resetDate(w.weekly_resets_at_epoch ?? w.resets_at_epoch))
     }
 
     /// "Claude is close to its 5-hour limit · 92% used · resets 17:00" and the like.
@@ -285,7 +311,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if w.level == "limit" {
             let title = w.window == "weekly" ? L("\(name)'s weekly limit is used up", "\(name) 的每周额度用完了")
                                              : L("\(name)'s 5-hour limit is used up", "\(name) 的 5 小时额度用完了")
-            return (title, w.resets_at_epoch == nil ? "" : L("resets \(at)", "\(at) 重置"))
+            return (title, w.resets_at_epoch == nil ? "" : L("resets \(weekResetTime(w))", "\(weekResetTime(w)) 重置"))
         }
         let used = w.used_percentage.map { L("\(Int($0.rounded()))% used, ", "已用 \(Int($0.rounded()))%，") } ?? ""
         return (L("\(name) is close to its 5-hour limit", "\(name) 快到 5 小时上限了"), used + L("resets \(at)", "\(at) 重置"))
@@ -301,15 +327,33 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// "5-hour quota left" over "Claude 97% · Codex 100% · Antigravity used up (back 17:00)":
     /// all three at a glance, always as what is left, so the number can't be misread.
+    /// Clicking the row switches it to the reset times: the 5-hour reset, and the
+    /// weekly reset at the end (the one that matters when a week is used up).
     func usageSummary(_ u: Usage) -> NSMenuItem? {
-        let none = Usage.Window(level: "unknown", used_percentage: nil, resets_at_epoch: nil, window: nil)
-        let shown = ["claude", "codex", "antigravity"].compactMap { app in
+        let none = Usage.Window(level: "unknown", used_percentage: nil, resets_at_epoch: nil,
+                                weekly_used_percentage: nil, weekly_resets_at_epoch: nil, stale: nil, window: nil)
+        let allApps = ["claude", "codex", "antigravity"]
+        let shown = allApps.compactMap { app in
             window(u, app).map { (app, $0) } ?? ((u.unread ?? []).contains(app) ? (app, none) : nil)
         }
-        guard shown.contains(where: { $0.1.level != "unknown" }) else { return nil }
+        guard !shown.isEmpty else { return nil }
+        let hint = usageShowResets
+            ? L(" · click for remaining", " · 点一下看剩余")
+            : L(" · click for reset times", " · 点一下看重置时间")
         let parts = shown.map { app, w -> String in
             let v: String
-            if w.level == "limit" {
+            if usageShowResets {
+                if w.level == "unknown" && w.used_percentage == nil {
+                    v = L("unknown", "未知")
+                } else if w.window == "weekly" {
+                    v = L("week ", "本周 ") + weekResetTime(w)
+                } else {
+                    let five = w.resets_at_epoch == nil ? "" : resetTime(w)
+                    let week = (w.weekly_resets_at_epoch != nil || w.window == "weekly")
+                        ? resetDate(w.weekly_resets_at_epoch ?? w.resets_at_epoch) : ""
+                    v = five + (week.isEmpty ? "" : L(" / week ", " / 本周 ") + week)
+                }
+            } else if w.level == "limit" {
                 let back = w.resets_at_epoch == nil ? "" : L(" (back \(resetTime(w)))", "（\(resetTime(w)) 恢复）")
                 v = (w.window == "weekly" ? L("used up this week", "本周已用完") : L("used up", "已用完")) + back
             } else if w.level == "unknown" || w.used_percentage == nil {
@@ -319,8 +363,23 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return "\(appName(app)) \(v)"
         }
-        // The label on its own line keeps the row narrow.
-        return caption(L("5-hour quota left", "5 小时剩余额度") + "\n" + parts.joined(separator: " · "))
+        let body = parts.joined(separator: usageShowResets ? "\n" : " · ")
+        let title = L("5-hour quota left", "5 小时剩余额度") + hint + "\n" + body
+        let item = NSMenuItem(title: title, action: #selector(toggleUsageView), keyEquivalent: "")
+        item.target = self
+        item.attributedTitle = NSAttributedString(string: title, attributes: [
+            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+            .foregroundColor: NSColor.secondaryLabelColor,
+        ])
+        item.toolTip = usageShowResets
+            ? L("Show remaining quota", "显示剩余额度")
+            : L("Show reset times: 5-hour, then weekly", "显示重置时间：5 小时，然后本周")
+        return item
+    }
+
+    @objc func toggleUsageView() {
+        usageShowResets.toggle()
+        rebuild()
     }
 
     /// Notify once when an app's 5-hour window is nearly used up and once when it is
