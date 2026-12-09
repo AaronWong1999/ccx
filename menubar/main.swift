@@ -666,7 +666,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.secondaryLabelColor]))
         follow.attributedTitle = ft
         menu.addItem(follow)
-        menu.addItem(NSMenuItem(title: L("Quit ccx", "退出 ccx"), action: #selector(NSApp.terminate), keyEquivalent: "q"))
+        menu.addItem(action(L("Quit ccx", "退出 ccx"), #selector(quitClicked(_:)), key: "q"))
     }
 
     func action(_ t: String, _ sel: Selector, key: String = "") -> NSMenuItem {
@@ -1126,6 +1126,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func toggleLogin() {
         run(["autostart", autostartOn ? "off" : "on"]) { _, _, _ in self.refresh() }
+    }
+
+    /// Quit through our own selector rather than `terminate:`: AppKit gives the
+    /// system Quit item a power icon, which would be the one remaining icon.
+    @objc func quitClicked(_ sender: NSMenuItem?) {
+        NSApp.terminate(nil)
     }
 
     func dump(_ m: NSMenu, _ depth: Int) {
