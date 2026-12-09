@@ -20,8 +20,10 @@ func short(_ s: String, _ width: Int) -> String {
 }
 
 /// The menu's language: English (default) or Chinese, chosen in the menu.
+/// CCX_LANG only overrides it for a test run, so both languages can be checked
+/// without changing the user's saved choice.
 func L(_ en: String, _ zh: String) -> String {
-    UserDefaults.standard.string(forKey: "language") == "zh" ? zh : en
+    (ProcessInfo.processInfo.environment["CCX_LANG"] ?? UserDefaults.standard.string(forKey: "language")) == "zh" ? zh : en
 }
 
 /// One link of a session: its conversation in another app, and whether that one
@@ -132,7 +134,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var lastError: String?
     var menuOpen = false
     var needsRebuild = false
-    var usageShowResets = false          // the quota row: remaining %, or reset times
 
     var ccx: String {
         if let p = Bundle.main.object(forInfoDictionaryKey: "CCXPath") as? String,
@@ -178,7 +179,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         menu.autoenablesItems = false
         item.menu = menu
-        if CommandLine.arguments.contains("--selftest-resets") { usageShowResets = true }
         if clickTest { runClickTest(); return }
         if firstInstall && !CommandLine.arguments.contains("--selftest") {
             configureFolderAccess()
@@ -269,13 +269,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.rebuild()
                     if CommandLine.arguments.contains("--selftest") || CommandLine.arguments.contains("--selftest-resets") {
                         self.dump(self.menu, 0)
-                        if CommandLine.arguments.contains("--selftest-resets") {
-                            if let item = self.menu.items.first(where: { $0.action == #selector(App.toggleUsageView(_:)) }) {
-                                self.toggleUsageView(item)
-                            }
-                            print("-- clicked quota row; toggled back to remaining --")
-                            self.dump(self.menu, 0)
-                        }
                         exit(self.data == nil ? 1 : 0)
                     }
                 }
@@ -327,74 +320,87 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// most room left, as `ccx usage` picked it.
     func switchTarget(_ sw: Usage.Switch) -> String { sw.to ?? (sw.from == "claude" ? "codex" : "claude") }
 
-    /// "5-hour quota left" over "Claude 97% · Codex 100% · Antigravity used up (back 17:00)":
-    /// all three at a glance, always as what is left, so the number can't be misread.
-    /// Clicking the row switches it to the reset times: the 5-hour reset, and the
-    /// weekly reset at the end (the one that matters when a week is used up).
-    func usageSummaryText(_ u: Usage) -> (title: String, tip: String)? {
+    func quotaFont(_ bold: Bool) -> NSFont {
+        bold ? NSFont.boldSystemFont(ofSize: NSFont.smallSystemFontSize)
+             : NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+    }
+
+    func quotaAttrs(_ bold: Bool) -> [NSAttributedString.Key: Any] {
+        [.font: quotaFont(bold), .foregroundColor: bold ? NSColor.labelColor : NSColor.secondaryLabelColor]
+    }
+
+    /// What is left in the current 5-hour window: "5 小时剩余 84%", "已用完", "未知".
+    func remainingLabel(_ w: Usage.Window) -> String {
+        if w.level == "limit" {
+            let back = w.resets_at_epoch == nil ? "" : L(" (back \(resetTime(w)))", "（\(resetTime(w)) 恢复）")
+            return (w.window == "weekly" ? L("used up this week", "本周已用完") : L("used up", "已用完")) + back
+        }
+        guard let used = w.used_percentage else { return L("unknown", "未知") }
+        let left = "\(max(0, 100 - Int(used.rounded())))%"
+        return L("5-hour left \(left)", "5 小时剩余 \(left)")
+    }
+
+    /// One app's reset time, short enough for its own line: "03:00 / 本周 12-11 00:00".
+    func resetSummary(_ w: Usage.Window) -> String {
+        if w.level == "unknown" && w.used_percentage == nil { return L("unknown", "未知") }
+        if w.window == "weekly" {
+            return resetTime(w) + L(" / week ", " / 本周 ") + weekDayResetTime(w.resets_at_epoch ?? 0)
+        }
+        let five = w.resets_at_epoch == nil ? "" : resetTime(w)
+        let weekEpoch = w.weekly_resets_at_epoch ?? (w.window == "weekly" ? w.resets_at_epoch : nil)
+        let week = weekEpoch.map(weekDayResetTime) ?? ""
+        if five.isEmpty { return week.isEmpty ? L("unknown", "未知") : L("week ", "本周 ") + week }
+        return week.isEmpty ? five : five + L(" / week ", " / 本周 ") + week
+    }
+
+    /// Three native menu rows: the app and its remaining 5-hour quota on the left,
+    /// its next resets on the right. No click-to-toggle; the row is the information.
+    func usageSummaryText(_ u: Usage) -> (plain: String, styled: NSAttributedString)? {
         let none = Usage.Window(level: "unknown", used_percentage: nil, resets_at_epoch: nil,
                                 weekly_used_percentage: nil, weekly_resets_at_epoch: nil, stale: nil, window: nil)
-        let allApps = ["claude", "codex", "antigravity"]
-        let shown = allApps.compactMap { app in
+        let shown = ["claude", "codex", "antigravity"].compactMap { app in
             window(u, app).map { (app, $0) } ?? ((u.unread ?? []).contains(app) ? (app, none) : nil)
         }
         guard !shown.isEmpty else { return nil }
-        let hint = usageShowResets
-            ? L(" · click for remaining", " · 点一下看剩余")
-            : L(" · click for reset times", " · 点一下看重置时间")
-        let parts = shown.map { app, w -> String in
-            let v: String
-            if usageShowResets {
-                if w.level == "unknown" && w.used_percentage == nil {
-                    v = L("unknown", "未知")
-                } else if w.window == "weekly" {
-                    v = L("week ", "本周 ") + weekResetTime(w)
-                } else {
-                    let five = w.resets_at_epoch == nil ? "" : resetTime(w)
-                    let week = (w.weekly_resets_at_epoch != nil || w.window == "weekly")
-                        ? resetDate(w.weekly_resets_at_epoch ?? w.resets_at_epoch) : ""
-                    v = five + (week.isEmpty ? "" : L(" / week ", " / 本周 ") + week)
-                }
-            } else if w.level == "limit" {
-                let back = w.resets_at_epoch == nil ? "" : L(" (back \(resetTime(w)))", "（\(resetTime(w)) 恢复）")
-                v = (w.window == "weekly" ? L("used up this week", "本周已用完") : L("used up", "已用完")) + back
-            } else if w.level == "unknown" || w.used_percentage == nil {
-                v = L("unknown", "未知")
-            } else {
-                v = "\(max(0, 100 - Int(w.used_percentage!.rounded())))%"
-            }
-            return "\(appName(app)) \(v)"
+        let styled = NSMutableAttributedString()
+        let gap = quotaFont(true).pointSize * 0.8
+        let labelColumn = shown.map {
+            appName($0.0).size(withAttributes: quotaAttrs(true)).width
+                + (" " + remainingLabel($0.1)).size(withAttributes: quotaAttrs(false)).width
+        }.max() ?? 0
+        let tabs = NSMutableParagraphStyle()
+        tabs.tabStops = [NSTextTab(textAlignment: .left, location: labelColumn + gap)]
+        tabs.lineBreakMode = .byClipping
+        for (index, pair) in shown.enumerated() {
+            if index > 0 { styled.append(NSAttributedString(string: "\n", attributes: quotaAttrs(false))) }
+            styled.append(NSAttributedString(string: appName(pair.0), attributes: quotaAttrs(true)))
+            styled.append(NSAttributedString(string: " " + remainingLabel(pair.1), attributes: quotaAttrs(false)))
+            var tabAttrs = quotaAttrs(false)
+            tabAttrs[.paragraphStyle] = tabs
+            styled.append(NSAttributedString(string: "\t" + resetSummary(pair.1), attributes: tabAttrs))
         }
-        // Both views have the same number of lines, so the open menu can update
-        // in place without macOS keeping the old row height.
-        let title = L("5-hour quota left", "5 小时剩余额度") + hint + "\n" + parts.joined(separator: "\n")
-        let tip = usageShowResets
-            ? L("Show remaining quota", "显示剩余额度")
-            : L("Show reset times: 5-hour, then weekly", "显示重置时间：5 小时，然后本周")
-        return (title, tip)
+        let plain = shown.map { appName($0.0) + " " + remainingLabel($0.1) + "\t" + resetSummary($0.1) }
+            .joined(separator: "\n")
+        return (plain, styled)
     }
+
+    /// Epoch as "12-11 00:00" for the reset lines.
+    func weekDayResetTime(_ e: Int) -> String { resetDate(e) }
 
     func updateUsageSummary(_ item: NSMenuItem, _ u: Usage) {
         guard let text = usageSummaryText(u) else { return }
-        item.attributedTitle = NSAttributedString(string: text.title, attributes: [
-            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
-            .foregroundColor: NSColor.secondaryLabelColor,
-        ])
-        item.toolTip = text.tip
+        item.title = text.plain
+        item.attributedTitle = text.styled
+        item.toolTip = nil
     }
 
     func usageSummary(_ u: Usage) -> NSMenuItem? {
         guard usageSummaryText(u) != nil else { return nil }
-        let item = NSMenuItem(title: "", action: #selector(toggleUsageView(_:)), keyEquivalent: "")
-        item.target = self
+        // A plain native row: no action, so clicking it only closes the menu.
+        let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        item.isEnabled = true
         updateUsageSummary(item, u)
         return item
-    }
-
-    @objc func toggleUsageView(_ sender: NSMenuItem) {
-        guard let u = usage else { return }
-        usageShowResets.toggle()
-        updateUsageSummary(sender, u)
     }
 
     /// Notify once when an app's 5-hour window is nearly used up and once when it is
