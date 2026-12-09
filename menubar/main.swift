@@ -342,18 +342,18 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return L("5h left \(left)", "5 小时剩余 \(left)")
     }
 
-    /// How long until an epoch: "3 h 34 m" / "3 d 3 h 12 m", skipping zero units.
+    /// How long until an epoch, compact in both languages: "3d 3h 12m", skipping zero units.
     func durationLeft(_ e: Int) -> String {
         let secs = max(0, e - Int(Date().timeIntervalSince1970))
         let d = secs / 86_400, h = secs % 86_400 / 3_600, m = secs % 3_600 / 60
-        var zh: [String] = [], en: [String] = []
-        if d > 0 { zh.append("\(d) d"); en.append("\(d)d") }
-        if h > 0 { zh.append("\(h) h"); en.append("\(h)h") }
-        if m > 0 || zh.isEmpty { zh.append("\(m) m"); en.append("\(m)m") }
-        return L(en.joined(separator: " "), zh.joined(separator: " "))
+        var parts: [String] = []
+        if d > 0 { parts.append("\(d)d") }
+        if h > 0 { parts.append("\(h)h") }
+        if m > 0 || parts.isEmpty { parts.append("\(m)m") }
+        return parts.joined(separator: " ")
     }
 
-    /// "3 h 34 m 后重置" / "resets in 3h 34m"; the weekly window gets its own prefix.
+    /// "3h 34m 后重置" / "resets in 3h 34m"; the weekly window gets its own prefix.
     func resetPhrase(_ e: Int?, _ weekly: Bool) -> String {
         guard let e = e else { return "" }
         let dur = durationLeft(e)
