@@ -19,11 +19,14 @@ func short(_ s: String, _ width: Int) -> String {
     return s
 }
 
-/// The menu's language: English (default) or Chinese, chosen in the menu.
-/// CCX_LANG only overrides it for a test run, so both languages can be checked
-/// without changing the user's saved choice.
+/// The single source of truth for the menu's language: English (default) or
+/// Chinese, chosen in the menu. Every UI string and ccx's own messages follow it.
+func languageCode() -> String {
+    UserDefaults.standard.string(forKey: "language") ?? "en"
+}
+
 func L(_ en: String, _ zh: String) -> String {
-    (ProcessInfo.processInfo.environment["CCX_LANG"] ?? UserDefaults.standard.string(forKey: "language")) == "zh" ? zh : en
+    languageCode() == "zh" ? zh : en
 }
 
 /// One link of a session: its conversation in another app, and whether that one
@@ -183,7 +186,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if firstInstall && !CommandLine.arguments.contains("--selftest") {
             configureFolderAccess()
         }
-        run(["config", "language", defaults.string(forKey: "language") ?? "en"]) { _, _, _ in }
+        run(["config", "language", languageCode()]) { _, _, _ in }
         rebuild()
         refresh()
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.refresh() }
@@ -332,29 +335,43 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// What is left in the current 5-hour window: "5 小时剩余 84%", "已用完", "未知".
     func remainingLabel(_ w: Usage.Window) -> String {
         if w.level == "limit" {
-            let back = w.resets_at_epoch == nil ? "" : L(" (back \(resetTime(w)))", "（\(resetTime(w)) 恢复）")
-            return (w.window == "weekly" ? L("used up this week", "本周已用完") : L("used up", "已用完")) + back
+            return w.window == "weekly" ? L("used up this week", "本周已用完") : L("used up", "已用完")
         }
         guard let used = w.used_percentage else { return L("unknown", "未知") }
         let left = "\(max(0, 100 - Int(used.rounded())))%"
-        return L("5-hour left \(left)", "5 小时剩余 \(left)")
+        return L("5h left \(left)", "5 小时剩余 \(left)")
     }
 
-    /// One app's reset time, short enough for its own line: "03:00 / 本周 12-11 00:00".
+    /// How long until an epoch: "3 h 34 m" / "3 d 3 h 12 m", skipping zero units.
+    func durationLeft(_ e: Int) -> String {
+        let secs = max(0, e - Int(Date().timeIntervalSince1970))
+        let d = secs / 86_400, h = secs % 86_400 / 3_600, m = secs % 3_600 / 60
+        var zh: [String] = [], en: [String] = []
+        if d > 0 { zh.append("\(d) d"); en.append("\(d)d") }
+        if h > 0 { zh.append("\(h) h"); en.append("\(h)h") }
+        if m > 0 || zh.isEmpty { zh.append("\(m) m"); en.append("\(m)m") }
+        return L(en.joined(separator: " "), zh.joined(separator: " "))
+    }
+
+    /// "3 h 34 m 后重置" / "resets in 3h 34m"; the weekly window gets its own prefix.
+    func resetPhrase(_ e: Int?, _ weekly: Bool) -> String {
+        guard let e = e else { return "" }
+        let dur = durationLeft(e)
+        return weekly ? L("weekly resets in \(dur)", "周额度 \(dur) 后重置") : L("resets in \(dur)", "\(dur) 后重置")
+    }
+
+    /// One app's resets as time remaining: "3 h 34 m 后重置 / 周额度 3 d 3 h 12 m 后重置",
+    /// empty when nothing reports a reset.
     func resetSummary(_ w: Usage.Window) -> String {
-        if w.level == "unknown" && w.used_percentage == nil { return L("unknown", "未知") }
-        if w.window == "weekly" {
-            return resetTime(w) + L(" / week ", " / 本周 ") + weekDayResetTime(w.resets_at_epoch ?? 0)
-        }
-        let five = w.resets_at_epoch == nil ? "" : resetTime(w)
-        let weekEpoch = w.weekly_resets_at_epoch ?? (w.window == "weekly" ? w.resets_at_epoch : nil)
-        let week = weekEpoch.map(weekDayResetTime) ?? ""
-        if five.isEmpty { return week.isEmpty ? L("unknown", "未知") : L("week ", "本周 ") + week }
-        return week.isEmpty ? five : five + L(" / week ", " / 本周 ") + week
+        var parts: [String] = []
+        if w.window != "weekly", let e = w.resets_at_epoch { parts.append(resetPhrase(e, false)) }
+        let weekEpoch = w.window == "weekly" ? (w.resets_at_epoch ?? w.weekly_resets_at_epoch) : w.weekly_resets_at_epoch
+        if let e = weekEpoch { parts.append(resetPhrase(e, true)) }
+        return parts.joined(separator: " / ")
     }
 
     /// Three native menu rows: the app and its remaining 5-hour quota on the left,
-    /// its next resets on the right. No click-to-toggle; the row is the information.
+    /// its next resets as time remaining on the right. No click-to-toggle; the row is the information.
     func usageSummaryText(_ u: Usage) -> (plain: String, styled: NSAttributedString)? {
         let none = Usage.Window(level: "unknown", used_percentage: nil, resets_at_epoch: nil,
                                 weekly_used_percentage: nil, weekly_resets_at_epoch: nil, stale: nil, window: nil)
@@ -362,30 +379,32 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             window(u, app).map { (app, $0) } ?? ((u.unread ?? []).contains(app) ? (app, none) : nil)
         }
         guard !shown.isEmpty else { return nil }
+        let rows = shown.map { (app: String, w: Usage.Window) -> (name: String, left: String, seg: String) in
+            (appName(app), remainingLabel(w), resetSummary(w))
+        }
         let styled = NSMutableAttributedString()
         let gap = quotaFont(true).pointSize * 0.8
-        let labelColumn = shown.map {
-            appName($0.0).size(withAttributes: quotaAttrs(true)).width
-                + (" " + remainingLabel($0.1)).size(withAttributes: quotaAttrs(false)).width
+        let labelColumn = rows.map {
+            $0.name.size(withAttributes: quotaAttrs(true)).width
+                + (" " + $0.left).size(withAttributes: quotaAttrs(false)).width
         }.max() ?? 0
         let tabs = NSMutableParagraphStyle()
         tabs.tabStops = [NSTextTab(textAlignment: .left, location: labelColumn + gap)]
         tabs.lineBreakMode = .byClipping
-        for (index, pair) in shown.enumerated() {
+        for (index, row) in rows.enumerated() {
             if index > 0 { styled.append(NSAttributedString(string: "\n", attributes: quotaAttrs(false))) }
-            styled.append(NSAttributedString(string: appName(pair.0), attributes: quotaAttrs(true)))
-            styled.append(NSAttributedString(string: " " + remainingLabel(pair.1), attributes: quotaAttrs(false)))
-            var tabAttrs = quotaAttrs(false)
-            tabAttrs[.paragraphStyle] = tabs
-            styled.append(NSAttributedString(string: "\t" + resetSummary(pair.1), attributes: tabAttrs))
+            styled.append(NSAttributedString(string: row.name, attributes: quotaAttrs(true)))
+            styled.append(NSAttributedString(string: " " + row.left, attributes: quotaAttrs(false)))
+            if !row.seg.isEmpty {
+                var tabAttrs = quotaAttrs(false)
+                tabAttrs[.paragraphStyle] = tabs
+                styled.append(NSAttributedString(string: "\t" + row.seg, attributes: tabAttrs))
+            }
         }
-        let plain = shown.map { appName($0.0) + " " + remainingLabel($0.1) + "\t" + resetSummary($0.1) }
+        let plain = rows.map { $0.name + " " + $0.left + ($0.seg.isEmpty ? "" : "\t" + $0.seg) }
             .joined(separator: "\n")
         return (plain, styled)
     }
-
-    /// Epoch as "12-11 00:00" for the reset lines.
-    func weekDayResetTime(_ e: Int) -> String { resetDate(e) }
 
     func updateUsageSummary(_ item: NSMenuItem, _ u: Usage) {
         guard let text = usageSummaryText(u) else { return }
@@ -618,7 +637,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let li = NSMenuItem(title: name, action: #selector(setLanguage(_:)), keyEquivalent: "")
             li.target = self
             li.representedObject = code
-            li.state = (defaults.string(forKey: "language") ?? "en") == code ? .on : .off
+            li.state = languageCode() == code ? .on : .off
             langs.addItem(li)
         }
         lang.submenu = langs
