@@ -456,7 +456,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let w = window(u, sw.from), near(w) else { return nil }
         let to = switchTarget(sw), name = appName(sw.from), other = appName(to)
         let t = usageText(name, w)
-        let i = action("", #selector(sessionClicked(_:)), symbol: "gauge.with.dots.needle.100percent")
+        let i = action("", #selector(sessionClicked(_:)))
         let s = NSMutableAttributedString(string: (t.detail.isEmpty ? t.title : "\(t.title) · \(t.detail)") + "\n", attributes: [.font: NSFont.menuFont(ofSize: 0)])
         s.append(NSAttributedString(string: L("Continue “\(short(sw.session.title, 30))” in \(other)", "在 \(other) 里接着干「\(short(sw.session.title, 30))」"),
                                     attributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
@@ -591,7 +591,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(head)
 
         if let r = release, r.available, let latest = r.latest {
-            let up = action(L("Update to \(latest)", "更新到 \(latest)"), #selector(updateNow), symbol: "arrow.down.circle.fill")
+            let up = action(L("Update to \(latest)", "更新到 \(latest)"), #selector(updateNow))
             menu.addItem(up)
         }
         menu.addItem(.separator())
@@ -605,7 +605,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if let d = data {
             if (d.pending_history_repairs ?? 0) > 0 {
-                menu.addItem(action(L("History repair pending…", "历史修复待完成…"), #selector(historyRepairInfo), symbol: "exclamationmark.triangle"))
+                menu.addItem(action(L("History repair pending…", "历史修复待完成…"), #selector(historyRepairInfo)))
             }
             if d.projects.isEmpty {
                 menu.addItem(caption(L("No sessions yet", "还没有会话")))
@@ -614,7 +614,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 for p in d.projects { menu.addItem(projectItem(p)) }
                 if let c = d.cloud_other, !(c.claude.isEmpty && c.codex.isEmpty) { menu.addItem(cloudOtherItem(c)) }
                 if d.claude_cloud_signin == true {
-                    let si = action(L("Show Claude Cloud Sessions (Sign In Once)…", "显示 Claude 云端会话（需登录一次）…"), #selector(cloudSignin), symbol: "cloud")
+                    let si = action(L("Show Claude Cloud Sessions (Sign In Once)…", "显示 Claude 云端会话（需登录一次）…"), #selector(cloudSignin))
                     si.toolTip = L("Opens your browser once to sign Claude Code in; usually one click. The desktop app's sign-in is only lent to the programs it starts itself.",
                                    "打开浏览器让 Claude Code 登录一次，通常点一下就好。桌面版的登录只借给它自己启动的程序用。")
                     menu.addItem(si)
@@ -623,7 +623,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if d.codex_hook_trusted == false {
                 menu.addItem(.separator())
-                menu.addItem(action(L("Turn on auto-sync in Codex…", "在 Codex 里开启自动同步…"), #selector(fixHook), symbol: "exclamationmark.triangle"))
+                menu.addItem(action(L("Turn on auto-sync in Codex…", "在 Codex 里开启自动同步…"), #selector(fixHook)))
             }
         } else {
             menu.addItem(caption(lastError.map { L("Couldn't read sessions: \($0)", "无法读取会话：\($0)") } ?? L("Reading sessions…", "正在读取会话…")))
@@ -631,7 +631,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
         let lang = NSMenuItem(title: "Language / 语言", action: nil, keyEquivalent: "")
-        lang.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
         let langs = NSMenu()
         for (code, name) in [("en", "English"), ("zh", "中文")] {
             let li = NSMenuItem(title: name, action: #selector(setLanguage(_:)), keyEquivalent: "")
@@ -649,18 +648,18 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         auto.state = autoInstall ? .on : .off
         menu.addItem(auto)
         menu.addItem(action(L("Check for Updates…", "检查更新…"), #selector(checkUpdate)))
-        menu.addItem(action(L("Project Folder Access…", "项目目录权限…"), #selector(configureFolderAccess), symbol: "folder.badge.gearshape"))
+        menu.addItem(action(L("Project Folder Access…", "项目目录权限…"), #selector(configureFolderAccess)))
         menu.addItem(action(L("Diagnostics…", "诊断…"), #selector(showDoctor)))
         menu.addItem(action(L("Refresh", "刷新"), #selector(refreshClicked), key: "r"))
         menu.addItem(.separator())
-        let star = action("", #selector(openRepo), symbol: "star")
+        let star = action("", #selector(openRepo))
         let st = NSMutableAttributedString(string: L("Star on GitHub", "在 GitHub 上点 Star") + "\n",
                                            attributes: [.font: NSFont.menuFont(ofSize: 0)])
         st.append(NSAttributedString(string: "github.com/aaronwong1999/ccx", attributes: [
             .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.secondaryLabelColor]))
         star.attributedTitle = st
         menu.addItem(star)
-        let follow = action("", #selector(openAuthor), symbol: "person.crop.circle.badge.plus")
+        let follow = action("", #selector(openAuthor))
         let ft = NSMutableAttributedString(string: L("Follow the author on X", "在 X 上关注作者") + "\n",
                                            attributes: [.font: NSFont.menuFont(ofSize: 0)])
         ft.append(NSAttributedString(string: "@aaron0x10", attributes: [
@@ -670,11 +669,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(NSMenuItem(title: L("Quit ccx", "退出 ccx"), action: #selector(NSApp.terminate), keyEquivalent: "q"))
     }
 
-    func action(_ t: String, _ sel: Selector, key: String = "", symbol: String? = nil) -> NSMenuItem {
+    func action(_ t: String, _ sel: Selector, key: String = "") -> NSMenuItem {
         let i = NSMenuItem(title: t, action: sel, keyEquivalent: key)
         i.target = self
         i.isEnabled = !busy
-        if let s = symbol { i.image = NSImage(systemSymbolName: s, accessibilityDescription: nil) }
         return i
     }
 
@@ -691,7 +689,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func projectItem(_ p: Project) -> NSMenuItem {
         let name = short(p.name, 26)
         let it = NSMenuItem(title: name, action: nil, keyEquivalent: "")
-        it.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
         it.toolTip = p.cwd
         let all = apps.flatMap { p.rows($0) }
         let pending = all.contains { $0.status == "updated" }
@@ -741,7 +738,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !linksShown.isEmpty {
             sub.addItem(.separator())
             let un = NSMenuItem(title: L("Unlink", "取消关联"), action: nil, keyEquivalent: "")
-            un.image = NSImage(systemSymbolName: "scissors", accessibilityDescription: nil)
             let pick = NSMenu()
             pick.autoenablesItems = false
             for l in linksShown {
@@ -806,7 +802,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Cloud sessions whose repository isn't checked out here; they import into the home folder.
     func cloudOtherItem(_ c: CloudOther) -> NSMenuItem {
         let it = NSMenuItem(title: L("Other Cloud Sessions", "其他云端会话"), action: nil, keyEquivalent: "")
-        it.image = NSImage(systemSymbolName: "cloud", accessibilityDescription: nil)
         let sub = NSMenu()
         sub.autoenablesItems = false
         if !c.codex.isEmpty {
