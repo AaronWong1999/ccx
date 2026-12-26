@@ -203,6 +203,10 @@ What you need · 需要准备：
 
 > **macOS keychain prompt: enter your Mac login password and allow · macOS 钥匙串弹窗：输入 Mac 登录密码并允许**
 >
+> You do not need to remember this from the README: when you pick *Use this computer's ZCode CLI sign-in* in magpie, the sign-in sheet first shows a one-click notice about the keychain prompt below. Press **知道了，继续 / Got it — continue** to finish signing in; the system prompt itself appears when the first request reaches `zcode`.
+>
+> 不用特意记：在 magpie 里点「使用本机 ZCode CLI 的登录」后，登录窗口会先显示一条关于下面钥匙串弹窗的提示，点 **知道了，继续** 就完成登录；真正的系统弹窗会在第一次请求运行 `zcode` 时出现。
+>
 > The first time magpie (or any `zcode -p` run outside zcode's own app) uses your ZCode login, macOS shows a keychain prompt: *“security”想要使用你储存在钥匙串中的“ZCode Credential Encryption”中的机密信息*. Enter your **Mac login password** and click **始终允许 (Always Allow)** — not 拒绝 (Deny). **允许 (Allow)** works for that run only, so macOS asks again the next time; **始终允许** remembers it and stops the repeated prompt.
 >
 > 第一次在 magpie 里（或任何不在 zcode 自己 app 里的 `zcode -p`）使用 ZCode 登录时，macOS 会弹出钥匙串窗口：「“security”想要使用你储存在钥匙串中的“ZCode Credential Encryption”中的机密信息」。请输入 **Mac 登录密码**，然后点 **始终允许**（不要点「拒绝」）。只点「允许」这一次能用，但下次还会再问；点「始终允许」后就不会反复弹窗。

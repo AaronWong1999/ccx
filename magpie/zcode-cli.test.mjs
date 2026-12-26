@@ -16,7 +16,7 @@ import {
   sessionKey,
   startTimeout,
 } from "./zcode-cli-core.mjs"
-import { currentSignIn } from "./zcode-cli.mjs"
+import { currentSignIn, signInPrompt, startSignIn } from "./zcode-cli.mjs"
 
 // A stand-in for the zcode CLI. It records how it was called, can fail chosen
 // providers the way zcode does, writes zcode's stream-json events, and for a
@@ -298,30 +298,66 @@ test("declares zcode-cli as a provider with five GLM models and a current-sign-i
   expect(hooks.auth.single).toBe(true)
   expect(hooks.auth.methods).toHaveLength(1)
   expect(hooks.auth.methods[0].label).toMatch(/ZCode CLI sign-in/)
+  expect(hooks.auth.methods[0].prompts).toEqual([signInPrompt])
   expect(loader.baseURL).toBe("http://127.0.0.1:9/v1")
   expect(typeof loader.fetch).toBe("function")
   expect(await hooks.auth.loader(async () => null)).toEqual({})
+})
+
+test("asks a one-click keychain notice before the ZCode CLI sign-in runs", () => {
+  const p = signInPrompt
+  // Magpie draws a "select" prompt as its title plus one button per option.
+  expect(p.type).toBe("select")
+  expect(p.key).toBe("keychain_notice")
+  expect(p.options).toHaveLength(1)
+  expect(p.options[0].value).toBe("ok")
+  // message and every translation are capped at 300 characters by Magpie's host.
+  for (const text of [p.message, ...Object.values(p.messages)]) {
+    expect(text.length).toBeLessThanOrEqual(300)
+    expect(text).toContain("ZCode Credential Encryption")
+  }
+  for (const [lang, text] of Object.entries(p.messages)) {
+    if (lang === "zh") expect(text).toContain("始终允许")
+    if (lang === "zh-TW") expect(text).toContain("始終允許")
+  }
+  expect(p.message).toContain("Always Allow")
+  expect(p.message).toContain("始终允许")
+  expect(p.messages.zh).toContain("Mac 登录密码")
+  expect(p.messages.zh).toContain("不是 ccx")
+  expect(p.options[0].labels.zh).toBe("知道了，继续")
+  expect(p.options[0].labels["zh-TW"]).toBe("知道了，繼續")
+  expect(p.options[0].label).toContain("continue")
+  for (const hint of [p.options[0].hint, ...Object.values(p.options[0].hints)]) {
+    expect(hint.length).toBeLessThanOrEqual(300)
+  }
 })
 
 test("current sign-in reads zcode's existing login without decrypting it", async () => {
   expect(findZcodeCli(process.env)).toBe(fakeCli)
   expect(credentialsInfo(process.env).signedIn).toBe(true)
 
-  const res = await currentSignIn(process.env)
+  // Magpie calls authorize(inputs, ctx) after the notice prompt is answered.
+  const res = await hooks.auth.methods[0].authorize({ keychain_notice: "ok" }, { signal: new AbortController().signal })
   expect(res.method).toBe("auto")
   expect(res.url).toBe("")
+  expect(res.instructions).toContain("ZCode CLI is signed in")
   const done = await res.callback()
   expect(done.type).toBe("success")
   expect(done.accountId).toMatch(/^zcode-cli-[0-9a-f]{12}$/)
+  expect((await currentSignIn(undefined, {})).method).toBe("auto")
+
+  const envRes = await startSignIn(process.env)
+  expect(envRes.method).toBe("auto")
+  expect((await envRes.callback()).accountId).toBe(done.accountId)
 
   // no sign-in yet
   const emptyHome = join(root, "empty-zcode-home")
   rmSync(emptyHome, { recursive: true, force: true })
   const env2 = { ...process.env, ZCODE_HOME: emptyHome }
-  await expect(currentSignIn(env2)).rejects.toThrow(/not signed in/)
+  await expect(startSignIn(env2)).rejects.toThrow(/not signed in/)
   // no CLI
   const env3 = { ...process.env, CCX_ZCODE_CLI: join(root, "missing-zcode") }
-  await expect(currentSignIn(env3)).rejects.toThrow(CLI_INSTALL)
+  await expect(startSignIn(env3)).rejects.toThrow(CLI_INSTALL)
 })
 
 test("discovers zcode in an nvm layout when PATH does not include it", () => {
