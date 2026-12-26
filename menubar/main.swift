@@ -522,6 +522,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.notify(L("ccx \(latest) is available", "ccx \(latest) 已发布"), L("This copy runs from a development folder and can't update itself. Open the ⇄ menu and choose “Update to \(latest)”.", "这份 ccx 运行在开发目录里，无法自动更新。打开 ⇄ 菜单，选择「更新到 \(latest)」查看办法。"))
                 }
             } else if self.autoInstall && !manual {
+                if self.defaults.string(forKey: "appNoticeVersion") != latest {
+                    self.defaults.set(latest, forKey: "appNoticeVersion")
+                    self.notify(L("ccx \(latest) is updating", "ccx 正在更新到 \(latest)"),
+                                L("If macOS asks whether ccx may update other apps, click Allow — it is ccx updating its own menu-bar app.",
+                                  "如果 macOS 问是否允许 ccx 更新其他应用程序，请点允许：那是在更新 ccx 自己的菜单栏 App。"))
+                }
                 self.install(latest, announce: true)
             } else if manual {
                 self.install(latest, announce: true)
@@ -551,10 +557,85 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if announce { self.notify(L("ccx updated to \(latest)", "ccx 已更新到 \(latest)"), L("\(self.allApps) pick up the new plugin in new conversations.", "\(self.allApps) 会在新对话里使用新版插件。")) }
                 self.release = nil
             } else {
-                self.notify(L("ccx update failed", "ccx 更新失败"), (err + out).trimmingCharacters(in: .whitespacesAndNewlines))
+                let text = (err + "\n" + out).trimmingCharacters(in: .whitespacesAndNewlines)
+                if self.looksLikeAppManagementBlock(text) {
+                    self.appManagementBlocked(latest, detail: String(text.suffix(400)))
+                } else {
+                    self.notify(L("ccx update failed", "ccx 更新失败"), text)
+                }
             }
             self.refresh()
         }
+    }
+
+    /// Before a manual update: macOS's App Management sheet says ccx wants to
+    /// “update or delete other apps”, which sounds wrong for a handoff tool.
+    /// Say what it really is first, and give a button for a past block.
+    func confirmUpdate(_ latest: String) {
+        if defaults.bool(forKey: "appManagementExplained") { install(latest, announce: true); return }
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = L("macOS may ask to allow ccx updating other apps — click Allow",
+                          "macOS 可能问是否允许 ccx 更新其他应用程序——请点「允许」")
+        a.informativeText = L(
+            "This update replaces ccx’s own menu-bar app in ~/Applications, which macOS protects as App Management. Allow it.\n\nIf macOS already blocked ccx or you clicked Don’t Allow: click “Open App Management Settings…”, turn ccx on under Privacy & Security → App Management, then update again from the ⇄ menu.\n\nccx is built locally without a Developer ID, so macOS may ask once after each update. The same permission is used when ccx installs its ZCode plugin through ZCode’s CLI; ccx never changes other apps.",
+            "这次更新会替换 ~/Applications 里 ccx 自己的菜单栏 App，macOS 把这归入「App 管理」保护，请点「允许」。\n\n如果已经提示“已阻止 ccx”或之前点过“不允许”：点「打开 App 管理设置…」，在 系统设置 › 隐私与安全性 › App 管理 里打开 ccx 的开关，再回 ⇄ 菜单更新一次。\n\nccx 是本地构建、没有 Developer ID，所以每次更新后 macOS 可能再问一次。往 ZCode 里装插件时也会用到同一权限；ccx 不会改其他 App。")
+        a.addButton(withTitle: L("Continue Update", "继续更新"))
+        a.addButton(withTitle: L("Open App Management Settings…", "打开 App 管理设置…"))
+        a.addButton(withTitle: L("Cancel", "取消"))
+        a.showsSuppressionButton = true
+        a.suppressionButton?.title = L("Don’t show this note again", "以后不再提示这段说明")
+        let r = a.runModal()
+        if a.suppressionButton?.state == .on { defaults.set(true, forKey: "appManagementExplained") }
+        switch r {
+        case .alertFirstButtonReturn: install(latest, announce: true)
+        case .alertSecondButtonReturn: openAppManagement()
+        default: break
+        }
+    }
+
+    /// “ccx 已被阻止修改其他应用程序”: macOS means App Management (kTCCServiceSystemPolicyAppBundles).
+    func looksLikeAppManagementBlock(_ text: String) -> Bool {
+        let t = text.lowercased()
+        return ["operation not permitted", "permission denied", "not permitted", "app management", "app 管理", "app管理", "已阻止 ccx"].contains { t.contains($0) }
+    }
+
+    /// An update the system stopped: name the switch to flip and offer Retry,
+    /// instead of a bare “ccx update failed” notification with raw shell output.
+    func appManagementBlocked(_ latest: String, detail: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = L("macOS blocked ccx from updating itself", "macOS 阻止了 ccx 更新自己")
+        a.informativeText = L(
+            "This is macOS’s App Management protection, not a fault in ccx. Click “Open App Management Settings…”, turn ccx on under Privacy & Security → App Management, then choose “Update to \(latest)” from the ⇄ menu again (or click Retry Update).\n\nccx only updates its own menu-bar app in ~/Applications and installs its ZCode plugin through ZCode’s own CLI; it never changes other apps.\n\n\(detail)",
+            "这是 macOS 的「App 管理」保护，不是 ccx 出错。点「打开 App 管理设置…」，在 系统设置 › 隐私与安全性 › App 管理 里打开 ccx 的开关，然后回 ⇄ 菜单再点一次「更新到 \(latest)」（或点下面的「重试更新」）。\n\nccx 只会更新自己在 ~/Applications 里的菜单栏 App，并通过 ZCode 自己的 CLI 安装 ccx 插件，不会改其他 App。\n\n\(detail)")
+        a.addButton(withTitle: L("Open App Management Settings…", "打开 App 管理设置…"))
+        a.addButton(withTitle: L("Retry Update", "重试更新"))
+        a.addButton(withTitle: L("Cancel", "取消"))
+        let r = a.runModal()
+        if r == .alertFirstButtonReturn { openAppManagement() } else if r == .alertSecondButtonReturn { install(latest, announce: true) }
+    }
+
+    func openAppManagement() {
+        // macOS 14+ (Sonoma, Sequoia and later) URL first; the Ventura pane is the fallback.
+        for s in ["x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AppBundles",
+                  "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles"] {
+            if let u = URL(string: s), NSWorkspace.shared.open(u) { return }
+        }
+    }
+
+    /// ⇄ → App Management Permission…: the same explanation stays reachable after
+    /// the first update, so nobody has to guess what the macOS sheet means.
+    @objc func showAppManagement() {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = L("App Management permission for ccx", "ccx 的「App 管理」权限")
+        a.informativeText = L(
+            "macOS asks for this when ccx updates its own menu-bar app in ~/Applications, or installs its plugin through ZCode’s own CLI. The sheet may say ccx wants to “update or delete other apps” — click Allow.\n\nIf macOS blocked ccx: click “Open App Management Settings…”, turn ccx on under Privacy & Security → App Management, then update again from the ⇄ menu.\n\nccx is built locally without a Developer ID, so macOS may ask once after each ccx update. ccx never changes other apps.",
+            "ccx 更新自己在 ~/Applications 里的菜单栏 App，或通过 ZCode 自己的 CLI 装插件时，macOS 会要求这个权限。弹窗可能说 ccx 想“更新或删除其他应用程序”——请点「允许」。\n\n如果 macOS 已阻止 ccx：点「打开 App 管理设置…」，在 系统设置 › 隐私与安全性 › App 管理 里打开 ccx 的开关，再回 ⇄ 菜单更新一次。\n\nccx 是本地构建、没有 Developer ID，所以每次 ccx 更新后 macOS 可能再问一次；ccx 不会改其他 App。")
+        a.addButton(withTitle: L("Open App Management Settings…", "打开 App 管理设置…"))
+        a.addButton(withTitle: L("Close", "关闭"))
+        if a.runModal() == .alertFirstButtonReturn { openAppManagement() }
     }
 
     // MARK: menu
@@ -649,6 +730,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(auto)
         menu.addItem(action(L("Check for Updates…", "检查更新…"), #selector(checkUpdate)))
         menu.addItem(action(L("Project Folder Access…", "项目目录权限…"), #selector(configureFolderAccess)))
+        menu.addItem(action(L("App Management Permission…", "App 管理权限…"), #selector(showAppManagement)))
         menu.addItem(action(L("Diagnostics…", "诊断…"), #selector(showDoctor)))
         menu.addItem(action(L("Refresh", "刷新"), #selector(refreshClicked), key: "r"))
         menu.addItem(.separator())
@@ -1007,7 +1089,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func updateNow() {
         guard let r = release, let latest = r.latest else { return }
-        if r.checkout != nil { explainCheckout(r) } else { install(latest, announce: true) }
+        if r.checkout != nil { explainCheckout(r) } else { confirmUpdate(latest) }
     }
     @objc func checkUpdate() { checkRelease(manual: true) }
     @objc func showDoctor() { work(["doctor"], title: L("ccx diagnostics", "ccx 诊断"), showOutput: true) }

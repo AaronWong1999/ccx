@@ -7,16 +7,31 @@ import { fileURLToPath } from "node:url"
 import { CcxTools, ZcodeCliProvider } from "./index.mjs"
 import {
   CLI_INSTALL,
+  INSTALL_MANUAL,
   MODELS,
+  SIGNED_OUT_GUIDE,
   candidatesFor,
   credentialsInfo,
+  displayModelName,
+  findKeyringModule,
+  findNpm,
   findZcodeCli,
+  installZcodeCli,
   lookupSession,
+  modelMap,
+  modelsResponse,
+  resetDiscoveredCliForTests,
   resetTurnsForTests,
   sessionKey,
   startTimeout,
+  zcodeAppVersion,
+  zcodeDeviceMid,
 } from "./zcode-cli-core.mjs"
-import { currentSignIn, signInPrompt, startSignIn } from "./zcode-cli.mjs"
+import {
+  currentSignIn,
+  signInPrompt,
+  startSignIn,
+} from "./zcode-cli.mjs"
 
 // A stand-in for the zcode CLI. It records how it was called, can fail chosen
 // providers the way zcode does, writes zcode's stream-json events, and for a
@@ -268,7 +283,7 @@ const readJsonFile = (file) => JSON.parse(readFileSync(file, "utf8"))
 
 // --------------------------------------------------------------------------
 
-test("declares zcode-cli as a provider with five GLM models and a current-sign-in method", async () => {
+test("declares zcode-cli as a provider with five GLM models, context in their names, and a current-sign-in method", async () => {
   expect(typeof CcxTools).toBe("function")
   expect(typeof ZcodeCliProvider).toBe("function")
   const index = await import("./index.mjs")
@@ -280,6 +295,17 @@ test("declares zcode-cli as a provider with five GLM models and a current-sign-i
   expect(p.name).toBe("ZCode CLI")
   expect(p.npm).toBe("@ai-sdk/openai-compatible")
   expect(Object.keys(p.models).sort()).toEqual(["glm-5-turbo", "glm-5.2", "glm-5.3", "glm-5.3-flash", "glm-5.4"])
+  // Magpie only badges contexts of 1M+, so every model's display name
+  // carries its context window.
+  expect(p.models["glm-5.4"].name).toBe("GLM-5.4 · 上下文 500K")
+  expect(p.models["glm-5.3"].name).toBe("GLM-5.3 · 上下文 500K")
+  expect(p.models["glm-5.3-flash"].name).toBe("GLM-5.3-Flash · 上下文 1M")
+  expect(p.models["glm-5.2"].name).toBe("GLM-5.2 · 上下文 1M")
+  expect(p.models["glm-5-turbo"].name).toBe("GLM-5-Turbo · 上下文 200K")
+  expect(displayModelName(MODELS["glm-5.4"])).toBe("GLM-5.4 · 上下文 500K")
+  expect(modelMap()["glm-5.4"].name).toBe("GLM-5.4 · 上下文 500K")
+  const listed = await (await modelsResponse()).json()
+  expect(listed.data.find((m) => m.id === "glm-5.4").name).toBe("GLM-5.4 · 上下文 500K")
 
   const models = await hooks.provider.models(p, {})
   expect(models["glm-5.4"].limit).toEqual({ context: 500_000, output: 128_000 })
@@ -297,67 +323,242 @@ test("declares zcode-cli as a provider with five GLM models and a current-sign-i
   expect(hooks.auth.provider).toBe("zcode-cli")
   expect(hooks.auth.single).toBe(true)
   expect(hooks.auth.methods).toHaveLength(1)
-  expect(hooks.auth.methods[0].label).toMatch(/ZCode CLI sign-in/)
+  expect(hooks.auth.methods[0].label).toMatch(/ZCode CLI/)
   expect(hooks.auth.methods[0].prompts).toEqual([signInPrompt])
+  expect(typeof hooks.auth.usage).toBe("function")
+  expect(hooks.auth.cli.name).toBe("ZCode CLI")
+  expect(hooks.auth.cli.installed()).toBe(true)
+  expect(typeof hooks.auth.cli.install).toBe("function")
+  expect(hooks.auth.cli.manual).toBe(INSTALL_MANUAL)
   expect(loader.baseURL).toBe("http://127.0.0.1:9/v1")
   expect(typeof loader.fetch).toBe("function")
   expect(await hooks.auth.loader(async () => null)).toEqual({})
 })
 
-test("asks a one-click keychain notice before the ZCode CLI sign-in runs", () => {
+test("sign-in prompt teaches the whole flow and offers browser BigModel/Z.ai plus the local login", () => {
   const p = signInPrompt
   // Magpie draws a "select" prompt as its title plus one button per option.
   expect(p.type).toBe("select")
-  expect(p.key).toBe("keychain_notice")
-  expect(p.options).toHaveLength(1)
-  expect(p.options[0].value).toBe("ok")
-  // message and every translation are capped at 300 characters by Magpie's host.
+  expect(p.key).toBe("signin_choice")
+  expect(p.options.map((o) => o.value)).toEqual(["bigmodel", "zai", "existing"])
+
+  // Magpie caps prompt messages at 300 characters, and option labels/hints too.
   for (const text of [p.message, ...Object.values(p.messages)]) {
     expect(text.length).toBeLessThanOrEqual(300)
     expect(text).toContain("ZCode Credential Encryption")
-  }
-  for (const [lang, text] of Object.entries(p.messages)) {
-    if (lang === "zh") expect(text).toContain("始终允许")
-    if (lang === "zh-TW") expect(text).toContain("始終允許")
+    expect(text).toMatch(/BigModel/)
+    expect(text).toMatch(/Z\.ai/)
   }
   expect(p.message).toContain("Always Allow")
   expect(p.message).toContain("始终允许")
-  expect(p.messages.zh).toContain("Mac 登录密码")
-  expect(p.messages.zh).toContain("不是 ccx")
-  expect(p.options[0].labels.zh).toBe("知道了，继续")
-  expect(p.options[0].labels["zh-TW"]).toBe("知道了，繼續")
-  expect(p.options[0].label).toContain("continue")
-  for (const hint of [p.options[0].hint, ...Object.values(p.options[0].hints)]) {
-    expect(hint.length).toBeLessThanOrEqual(300)
+  expect(p.messages.zh).toContain("始终允许")
+  expect(p.messages.zh).toContain("浏览器")
+  expect(p.messages.zh).toContain("这台 Mac 的 zcode 已经登录过")
+  expect(p.messages["zh-TW"]).toContain("始終允許")
+  expect(p.options[0].label).toContain("BigModel")
+  expect(p.options[0].labels.zh).toContain("首次推荐")
+  expect(p.options[1].labels.zh).toContain("Z.ai")
+  expect(p.options[2].labels.zh).toContain("本机 zcode 已登录过")
+  for (const o of p.options) {
+    expect(o.label.length).toBeLessThanOrEqual(300)
+    for (const text of [o.hint, ...Object.values(o.hints || {})]) {
+      expect(text.length).toBeLessThanOrEqual(300)
+    }
   }
+
+  // The install guide (auth.cli.manual: 300-char cap) and the authorize
+  // errors (Magpie truncates them at 500 characters) must say what to do.
+  expect(INSTALL_MANUAL.length).toBeLessThanOrEqual(300)
+  expect(INSTALL_MANUAL).toContain("nodejs.org")
+  expect(INSTALL_MANUAL).toContain("npm install -g zcode-app-cli")
+  expect(INSTALL_MANUAL).toContain("zcode login")
+  expect(CLI_INSTALL.length).toBeLessThanOrEqual(500)
+  expect(CLI_INSTALL).toContain("npm install -g zcode-app-cli")
+  expect(CLI_INSTALL).toContain("zcode login")
+  expect(SIGNED_OUT_GUIDE.length).toBeLessThanOrEqual(500)
+  expect(SIGNED_OUT_GUIDE).toContain("浏览器登录")
+  expect(SIGNED_OUT_GUIDE).toContain("zcode login")
 })
 
 test("current sign-in reads zcode's existing login without decrypting it", async () => {
   expect(findZcodeCli(process.env)).toBe(fakeCli)
   expect(credentialsInfo(process.env).signedIn).toBe(true)
 
-  // Magpie calls authorize(inputs, ctx) after the notice prompt is answered.
-  const res = await hooks.auth.methods[0].authorize({ keychain_notice: "ok" }, { signal: new AbortController().signal })
+  // Magpie calls authorize(inputs, ctx) after the sign-in choice is answered.
+  const res = await hooks.auth.methods[0].authorize({ signin_choice: "existing" }, { signal: new AbortController().signal })
   expect(res.method).toBe("auto")
   expect(res.url).toBe("")
-  expect(res.instructions).toContain("ZCode CLI is signed in")
+  expect(res.instructions).toContain("始终允许")
+  expect(res.instructions).toContain("ZCode")
   const done = await res.callback()
   expect(done.type).toBe("success")
   expect(done.accountId).toMatch(/^zcode-cli-[0-9a-f]{12}$/)
+  // No choice (old keychain_notice answer, API call) falls back to the local login too.
   expect((await currentSignIn(undefined, {})).method).toBe("auto")
+  expect((await currentSignIn({ keychain_notice: "ok" }, {})).method).toBe("auto")
 
   const envRes = await startSignIn(process.env)
   expect(envRes.method).toBe("auto")
   expect((await envRes.callback()).accountId).toBe(done.accountId)
 
-  // no sign-in yet
+  // no sign-in yet: says to pick the browser sign-in or run zcode login
   const emptyHome = join(root, "empty-zcode-home")
   rmSync(emptyHome, { recursive: true, force: true })
   const env2 = { ...process.env, ZCODE_HOME: emptyHome }
-  await expect(startSignIn(env2)).rejects.toThrow(/not signed in/)
-  // no CLI
+  await expect(startSignIn(env2)).rejects.toThrow(/还没有登录/)
+  await expect(startSignIn(env2)).rejects.toThrow(/zcode login/)
+  // no CLI: says how to install it first
   const env3 = { ...process.env, CCX_ZCODE_CLI: join(root, "missing-zcode") }
   await expect(startSignIn(env3)).rejects.toThrow(CLI_INSTALL)
+})
+
+test("browser sign-in runs zcode login --no-browser, returns its URL, and finishes on exit", async () => {
+  const loginHome = join(root, "browser-login-home")
+  const v2 = join(loginHome, "v2")
+  mkdirSync(v2, { recursive: true })
+  const log = join(root, "fake-login-log.txt")
+  const trigger = join(root, "fake-login-trigger")
+  rmSync(log, { force: true })
+  rmSync(trigger, { force: true })
+  rmSync(join(v2, "credentials.json"), { force: true })
+  const fakeLogin = join(root, "fake-login-zcode.sh")
+  writeFileSync(fakeLogin, `#!/bin/sh
+printf '%s\\n' "$3" >> "$FAKE_LOGIN_LOG"
+echo "Open this URL to sign in: https://$3.example/login?appId=zcode&state=fake-state"
+i=0
+while [ ! -f "$FAKE_LOGIN_TRIGGER" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+[ -f "$FAKE_LOGIN_TRIGGER" ] || exit 1
+mkdir -p "$ZCODE_HOME/v2"
+printf '{"oauth:active_provider":"zai_cn","oauth:zai_cn:access_token":"fake-token"}' > "$ZCODE_HOME/v2/credentials.json"
+exit 0
+`)
+  chmodSync(fakeLogin, 0o755)
+  const saved = { cli: process.env.CCX_ZCODE_CLI, home: process.env.ZCODE_HOME, log: process.env.FAKE_LOGIN_LOG, trigger: process.env.FAKE_LOGIN_TRIGGER }
+  process.env.CCX_ZCODE_CLI = fakeLogin
+  process.env.ZCODE_HOME = loginHome
+  process.env.FAKE_LOGIN_LOG = log
+  process.env.FAKE_LOGIN_TRIGGER = trigger
+  try {
+    const controller = new AbortController()
+    const res = await hooks.auth.methods[0].authorize({ signin_choice: "bigmodel" }, { signal: controller.signal })
+    expect(res.method).toBe("auto")
+    expect(res.url).toBe("https://bigmodel.example/login?appId=zcode&state=fake-state")
+    expect(res.instructions).toMatch(/浏览器|keychain|钥匙串/)
+    expect(typeof res.cancel).toBe("function")
+    expect(typeof res.callback).toBe("function")
+    expect(readFileSync(log, "utf8")).toContain("bigmodel")
+    // The callback waits for zcode login to finish; simulate the browser
+    // approval by triggering the fake CLI's exit after writing credentials.
+    writeFileSync(trigger, "approved")
+    const done = await res.callback()
+    expect(done.type).toBe("success")
+    expect(done.access).toBe("zcode-cli-local")
+    expect(done.accountId).toMatch(/^zcode-cli-[0-9a-f]{12}$/)
+    expect(credentialsInfo(process.env).signedIn).toBe(true)
+  } finally {
+    for (const [k, v] of [["CCX_ZCODE_CLI", saved.cli], ["ZCODE_HOME", saved.home], ["FAKE_LOGIN_LOG", saved.log], ["FAKE_LOGIN_TRIGGER", saved.trigger]]) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+    rmSync(trigger, { force: true })
+  }
+})
+
+test("browser sign-in passes Z.ai and can be cancelled while zcode login waits", async () => {
+  const loginHome = join(root, "browser-login-home-2")
+  mkdirSync(join(loginHome, "v2"), { recursive: true })
+  const log = join(root, "fake-login-log-2.txt")
+  const trigger = join(root, "fake-login-trigger-2")
+  rmSync(log, { force: true })
+  rmSync(trigger, { force: true })
+  const fakeLogin = join(root, "fake-login-zcode-2.sh")
+  writeFileSync(fakeLogin, `#!/bin/sh
+printf '%s\\n' "$3" >> "$FAKE_LOGIN_LOG"
+echo "Open this URL to sign in: https://$3.example/login?state=fake-state"
+i=0
+while [ ! -f "$FAKE_LOGIN_TRIGGER" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+[ -f "$FAKE_LOGIN_TRIGGER" ] || exit 1
+exit 0
+`)
+  chmodSync(fakeLogin, 0o755)
+  const saved = { cli: process.env.CCX_ZCODE_CLI, home: process.env.ZCODE_HOME, log: process.env.FAKE_LOGIN_LOG, trigger: process.env.FAKE_LOGIN_TRIGGER }
+  process.env.CCX_ZCODE_CLI = fakeLogin
+  process.env.ZCODE_HOME = loginHome
+  process.env.FAKE_LOGIN_LOG = log
+  process.env.FAKE_LOGIN_TRIGGER = trigger
+  try {
+    const res = await currentSignIn({ signin_choice: "zai" }, { signal: new AbortController().signal })
+    expect(res.url).toBe("https://zai.example/login?state=fake-state")
+    expect(readFileSync(log, "utf8")).toContain("zai")
+    res.cancel()
+    const failed = await res.callback()
+    expect(failed.type).toBe("failed")
+    expect(failed.error).toMatch(/取消|cancel/i)
+    // missing CLI fails with install + login instructions
+    process.env.CCX_ZCODE_CLI = join(root, "no-such-zcode")
+    await expect(currentSignIn({ signin_choice: "bigmodel" }, {})).rejects.toThrow(CLI_INSTALL)
+  } finally {
+    for (const [k, v] of [["CCX_ZCODE_CLI", saved.cli], ["ZCODE_HOME", saved.home], ["FAKE_LOGIN_LOG", saved.log], ["FAKE_LOGIN_TRIGGER", saved.trigger]]) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+    rmSync(trigger, { force: true })
+  }
+})
+
+test("auth.cli installs zcode-app-cli with npm and finds the keyring module", async () => {
+  const fakeHome = join(root, "install-home")
+  mkdirSync(fakeHome, { recursive: true })
+  const npm = join(root, "fake-npm.sh")
+  writeFileSync(npm, `#!/bin/sh
+if [ "$1" = "install" ]; then
+  mkdir -p "$HOME/.local/bin"
+  printf '#!/bin/sh\\nexit 0\\n' > "$HOME/.local/bin/zcode"
+  chmod +x "$HOME/.local/bin/zcode"
+  exit 0
+fi
+if [ "$1" = "prefix" ]; then
+  echo "$HOME/.npm-global"
+  exit 0
+fi
+exit 1
+`)
+  chmodSync(npm, 0o755)
+  const env = { HOME: fakeHome, PATH: "/usr/bin:/bin", CCX_ZCODE_NPM: npm }
+  resetDiscoveredCliForTests()
+  expect(findNpm(env)).toBe(npm)
+  if (!existsSync("/usr/bin/zcode") && !existsSync("/bin/zcode")) expect(findZcodeCli(env)).toBe(null)
+  await installZcodeCli(env)
+  expect(existsSync(join(fakeHome, ".local", "bin", "zcode"))).toBe(true)
+  expect(findZcodeCli(env)).toBe(join(fakeHome, ".local", "bin", "zcode"))
+
+  const badNpm = join(root, "fake-npm-bad.sh")
+  writeFileSync(badNpm, "#!/bin/sh\necho 'npm ERR! code EACCES' >&2\nexit 1\n")
+  chmodSync(badNpm, 0o755)
+  const envBad = { HOME: join(root, "install-home-bad"), PATH: "/usr/bin:/bin", CCX_ZCODE_NPM: badNpm }
+  await expect(installZcodeCli(envBad)).rejects.toThrow(/npm install -g zcode-app-cli 失败.*sudo npm install -g zcode-app-cli/s)
+  // no npm at all: points at Node.js LTS
+  const envNoNpm = { HOME: join(root, "install-home-none"), PATH: join(root, "empty-bin") }
+  await expect(installZcodeCli(envNoNpm)).rejects.toThrow(/Node\.js LTS|nodejs\.org/)
+  resetDiscoveredCliForTests()
+
+  // The keyring module is found by walking up from zcode's real path.
+  const cliPkg = join(root, "pkg", "node_modules", "zcode-app-cli")
+  mkdirSync(join(cliPkg, "bin"), { recursive: true })
+  mkdirSync(join(cliPkg, "node_modules", "@napi-rs", "keyring"), { recursive: true })
+  writeFileSync(join(cliPkg, "bin", "zcode.js"), "// fake\n")
+  writeFileSync(join(cliPkg, "node_modules", "@napi-rs", "keyring", "index.js"), "// fake\n")
+  expect(findKeyringModule(join(cliPkg, "bin", "zcode.js")).endsWith(join("node_modules", "@napi-rs", "keyring", "index.js"))).toBe(true)
+
+  // App version and device id come from what ZCode saved / installed here.
+  const zhome = join(root, "zcode-home-meta")
+  mkdirSync(join(zhome, "runtime", "provider", "darwin-arm64", "4.3.0"), { recursive: true })
+  mkdirSync(join(zhome, "v2"), { recursive: true })
+  writeFileSync(join(zhome, "v2", "onboarding-record.json"), JSON.stringify({ deviceMid: "device-abc" }))
+  const envMeta = { HOME: fakeHome, ZCODE_HOME: zhome }
+  expect(zcodeAppVersion(envMeta)).toBe("4.3.0")
+  expect(zcodeDeviceMid(envMeta)).toBe("device-abc")
+  expect(zcodeAppVersion({ ...envMeta, CCX_ZCODE_APP_VERSION: "9.9.9" })).toBe("9.9.9")
 })
 
 test("discovers zcode in an nvm layout when PATH does not include it", () => {
@@ -886,11 +1087,30 @@ test("package.json makes the market card say ZCode CLI and classifies ccx as a p
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
   expect(pkg.name).toBe("ccx-claudecodex")
   expect(pkg.magpie.name).toContain("ZCode CLI")
+  expect(pkg.magpie.name).toContain("ccx")
+  expect(pkg.magpie.name).toContain("额度")
   expect(Buffer.byteLength(pkg.magpie.name)).toBeLessThanOrEqual(80)
+  // Discover search matches the card's name and the summary in the current
+  // language, so both summaries must say ZCode CLI, ccx, zcode -p, quota,
+  // expiry and context in the first sentences.
   expect(pkg.magpie.summary.en).toContain("ZCode CLI")
+  expect(pkg.magpie.summary.en).toContain("ccx")
+  expect(pkg.magpie.summary.en).toContain("zcode -p")
+  expect(pkg.magpie.summary.en).toMatch(/quota/i)
+  expect(pkg.magpie.summary.en).toMatch(/expiry/i)
+  expect(pkg.magpie.summary.en).toMatch(/context window/i)
   expect(pkg.magpie.summary.zh).toContain("ZCode CLI")
+  expect(pkg.magpie.summary.zh).toContain("ccx")
+  expect(pkg.magpie.summary.zh).toContain("zcode -p")
+  expect(pkg.magpie.summary.zh).toContain("额度")
+  expect(pkg.magpie.summary.zh).toContain("到期时间")
+  expect(pkg.magpie.summary.zh).toContain("上下文窗口")
   expect(Buffer.byteLength(pkg.magpie.summary.en)).toBeLessThanOrEqual(300)
   expect(Buffer.byteLength(pkg.magpie.summary.zh)).toBeLessThanOrEqual(300)
+  for (const s of [pkg.magpie.name, ...Object.values(pkg.magpie.summary)]) {
+    expect(s).not.toMatch(/[\r\n\t\u0000-\u001f]/)
+    expect(s.trim()).toBe(s)
+  }
   expect(pkg.keywords).toContain("magpie-plugin")
   expect(pkg.keywords).toContain("zcode-cli")
   expect(pkg.keywords).not.toContain("magpie-tools")

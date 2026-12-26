@@ -198,3 +198,24 @@ class CheckoutUpdates(unittest.TestCase):
         self.assertEqual((code, checked["checkout"]), (0, None))
         self.assertTrue([c for c in calls if "checkout" in c and "v99.0.0" in c])
         self.assertIn("_refresh", calls[-2])
+
+
+class AppManagementHint(unittest.TestCase):
+    """macOS's App Management block used to surface as a raw "Operation not permitted"."""
+
+    def test_permission_errors_are_recognised(self):
+        for text in ("mv: rename ccx.app: Operation not permitted", "Permission denied", "已阻止 ccx 修改其他应用程序"):
+            self.assertTrue(install._blocked_by_app_management(text))
+        self.assertFalse(install._blocked_by_app_management("network unreachable"))
+
+    def test_hint_says_what_to_turn_on_and_why_it_is_safe(self):
+        text = install.APP_MANAGEMENT_HINT
+        self.assertIn("App Management", text)
+        self.assertIn("turn ccx on", text)
+        self.assertIn("only updates its own menu-bar app", text)
+
+    def test_build_menubar_failure_names_app_management(self):
+        with mock.patch.object(install, "run", return_value=(1, "mv: rename ccx.app: Operation not permitted")):
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertFalse(install.build_menubar())
+        self.assertIn("App Management", output.getvalue())

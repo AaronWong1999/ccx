@@ -30,6 +30,20 @@ AGENT = HOME / f"Library/LaunchAgents/{AGENT_LABEL}.plist"
 LEGACY = "claudecodex"
 
 
+# macOS's App Management protection (Privacy & Security > App Management) asks the
+# user before an app changes app bundles. ccx hits it when its menu bar app is
+# rebuilt in ~/Applications and when ZCode's own CLI installs ccx's plugin, so
+# say exactly what to switch on instead of leaving a bare "Operation not permitted".
+APP_MANAGEMENT_HINT = (" If macOS blocked ccx (“App 管理” / App Management), open System Settings › Privacy & Security › "
+                       "App Management, turn ccx on, then retry. ccx only updates its own menu-bar app in ~/Applications "
+                       "and installs its plugin through ZCode's CLI; it never changes other apps.")
+
+
+def _blocked_by_app_management(text: str) -> bool:
+    low = (text or "").lower()
+    return any(s in low for s in ("operation not permitted", "permission denied", "not permitted", "app management", "app 管理", "app管理", "已阻止 ccx"))
+
+
 def run(cmd: List[str], timeout: int = 300) -> Tuple[int, str]:
     # git talks to GitHub: give it the system proxy (the menu bar app has no shell env).
     env = proxy_env() if cmd and cmd[0] == "git" else None
@@ -281,8 +295,9 @@ def setup_zcode(source: str, quiet: bool = False) -> bool:
     if ok:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         ZCODE_STAMP.write_text(want)
+    hint = APP_MANAGEMENT_HINT if _blocked_by_app_management(out) else ""
     say(ok, f"ZCode plugin ccx {got} installed (new conversations pick it up)" if ok
-        else f"ZCode plugin install failed: {out[-300:]} (run `ccx doctor`, then `ccx setup` to retry)", quiet)
+        else f"ZCode plugin install failed: {out[-300:]}{hint} (run `ccx doctor`, then `ccx setup` to retry)", quiet)
     return ok
 
 
@@ -302,7 +317,8 @@ def build_menubar(quiet: bool = False, force: bool = False) -> bool:
         return False
     code, out = run(["/bin/sh", str(SRC / "menubar/build.sh"), str(APP), str(PLUGIN_BIN / "ccx"), __version__], 600)
     if code:
-        say(False, f"menu bar icon build failed: {out[-300:]}", quiet)
+        hint = APP_MANAGEMENT_HINT if _blocked_by_app_management(out) else ""
+        say(False, f"menu bar icon build failed: {out[-300:]}{hint}", quiet)
         return False
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     stamp.write_text(_swift_hash())
@@ -455,7 +471,8 @@ def refresh(quiet: bool = False) -> int:
         codex_required = False
     ok = (not claude_required or claude_ok) and (not codex_required or codex_ok) and agy_ok and zc_ok and menu_ok
     say(bool(ok), f"ccx is up to date: {__version__}" if ok else
-        "Update needs attention: see the failure above. Run `ccx setup` to retry; your conversations and links are kept.", quiet)
+        "Update needs attention: see the failure above. If macOS mentioned App Management (已阻止 ccx), turn ccx on in "
+        "System Settings › Privacy & Security › App Management, then run `ccx setup` to retry; your conversations and links are kept.", quiet)
     return 0 if ok else 1
 
 
@@ -493,6 +510,7 @@ def doctor() -> int:
         rows.append((True, "ZCode: not installed (optional)"))
     running = menubar_running()
     rows.append((running, "Menu bar icon: " + ("running" if running else "not running (open ~/Applications/ccx.app)")))
+    rows.append((True, "App Management: if macOS blocked an update (已阻止 ccx), turn ccx on in System Settings › Privacy & Security › App Management; ccx only updates its own menu-bar app"))
     rows.append((True, "Start at login: " + ("on" if autostart(None) else "off")))
     c = check()
     rows.append((not c["available"], f"Version: {__version__}" + (f" (update available: {c['latest']})" if c["available"] else "")))

@@ -1,8 +1,8 @@
 {
   "name": "ccx-claudecodex",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
-  "description": "ccx for magpie: a ZCode CLI provider that runs `zcode -p` so Magpie can use your own ZCode / GLM quota, plus tools to list and read Claude Code, Codex, Antigravity and ZCode conversations and hand tasks over. ccx itself is a macOS app and plugins; this file makes the repository a magpie plugin.",
+  "description": "ccx (Claude Code / Codex / ZCode handoff tools) + a Magpie ZCode CLI provider: sign in with the local zcode CLI, run zcode -p, use your own ZCode / GLM quota in Magpie, and see remaining tokens, expiry time and context windows on the provider card.",
   "type": "module",
   "main": "./magpie/index.mjs",
   "keywords": [
@@ -19,16 +19,21 @@
     "handoff"
   ],
   "license": "MIT",
-  "repository": { "type": "git", "url": "git+https://github.com/aaronwong1999/ccx.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aaronwong1999/ccx.git"
+  },
   "magpie": {
     "icon": "https://raw.githubusercontent.com/aaronwong1999/ccx/main/plugins/ccx/.claude-plugin/icon.png",
-    "name": "ccx · ZCode CLI for Magpie",
+    "name": "ccx · ZCode CLI for Magpie（用 ZCode·GLM 额度）",
     "summary": {
-      "en": "ZCode CLI provider for Magpie: use your ZCode / GLM coding-plan quota through `zcode -p`, plus ccx's Claude Code, Codex, Antigravity and ZCode conversation handoff tools.",
-      "zh": "ccx 的 ZCode CLI 供应商：通过 zcode -p 在 Magpie 里使用本机 ZCode / GLM 额度，并保留 Claude Code、Codex、Antigravity、ZCode 对话交接工具。"
+      "en": "ZCode CLI provider for Magpie (ccx): sign in with your local zcode CLI and use your own ZCode / GLM quota (GLM-5.4, 5.3, 5.3-Flash, 5.2, Turbo) through zcode -p. Shows remaining tokens, expiry time and each model's context window. No API key; installs zcode if missing.",
+      "zh": "Magpie 的 ZCode CLI 供应商（ccx）：用本机 zcode / zcode -p 直接使用你的 ZCode / GLM 额度（GLM-5.4 等 5 个模型），显示剩余 tokens、到期时间与上下文窗口；无需 API Key，登录时自动检测并引导安装 zcode。"
     },
     "providers": {
-      "zcode-cli": { "localFolder": true }
+      "zcode-cli": {
+        "localFolder": true
+      }
     }
   }
 }

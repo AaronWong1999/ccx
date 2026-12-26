@@ -9,7 +9,7 @@
 // server (magpie/zcode-cli-mcp.mjs is the stdio MCP server zcode runs), and
 // the next HTTP request (carrying the tool's result) wakes it up and streams
 // the continuation from the same process.
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import fs from "node:fs"
 import http from "node:http"
@@ -32,8 +32,23 @@ const PACKAGE_VERSION = (() => {
 export { PACKAGE_VERSION }
 
 export const CLI_INSTALL =
-  "ZCode CLI (zcode) was not found. Install it with `npm install -g zcode-app-cli` " +
-  "(https://github.com/kingsword09/zcode-cli), then run `zcode login` in a terminal."
+  "未找到 ZCode CLI（zcode）。请先安装 Node.js LTS（https://nodejs.org），再在「终端」运行：" +
+  "npm install -g zcode-app-cli（项目 https://github.com/kingsword09/zcode-cli），" +
+  "装好后运行 zcode login，再回 Magpie 点「登录」。Install docs: https://github.com/kingsword09/zcode-cli"
+
+// INSTALL_MANUAL is what Magpie shows if its automatic install of the ZCode
+// CLI fails (the auth.cli.manual hook, at most 300 characters).
+export const INSTALL_MANUAL =
+  "请先安装 Node.js LTS（https://nodejs.org），再在「终端」运行：npm install -g zcode-app-cli" +
+  "（项目 https://github.com/kingsword09/zcode-cli）。装好后运行 zcode login，回 Magpie 点「登录」。"
+
+// SIGNED_OUT_GUIDE is the failure of the "use this Mac's existing login"
+// choice when credentials.json has no oauth entry yet. It fits Magpie's
+// 500-character authorize-error limit and points at the browser choice.
+export const SIGNED_OUT_GUIDE =
+  "这台 Mac 上的 ZCode CLI 还没有登录。请重新点「登录」，选「在浏览器登录 ZCode / 智谱（BigModel·国内）」，" +
+  "登录成功后会自动回到 Magpie；也可以在「终端」运行 zcode login 登录后，再回来点登录。" +
+  " Not signed in yet: choose the browser sign-in option, or run `zcode login` in a terminal."
 
 // The runtime ids zcode's built-in account providers know, with what the
 // provider catalog (vendor/provider/zcode-builtin.json) says about each.
@@ -86,6 +101,27 @@ export const MODELS = {
 }
 
 export const MODEL_LIST = Object.values(MODELS)
+
+// contextText is a context window as Magpie's model chips show it: 1M,
+// 500K, 200K. Magpie's own context badge only marks 1M+, so ccx puts the
+// number in the model's display name for every model.
+export function contextText(n) {
+  if (!(Number(n) > 0)) return ""
+  if (n >= 1_000_000) {
+    const v = n / 1_000_000
+    return `${Number.isInteger(v) ? v : Number(v.toFixed(1))}M`
+  }
+  if (n >= 1000) {
+    const v = n / 1000
+    return `${Number.isInteger(v) ? v : Number(v.toFixed(1))}K`
+  }
+  return String(n)
+}
+
+export function displayModelName(model) {
+  const c = contextText(model?.context)
+  return c ? `${model.name} · 上下文 ${c}` : String(model?.name || "")
+}
 
 // Which built-in account providers serve which runtime model (from the
 // provider catalog's builtinProviderModelRules). A provider is addressed as
@@ -238,6 +274,12 @@ function versionKey(v) {
 
 // findZcodeCli looks where installs put the CLI: CCX_ZCODE_CLI / ZCODE_CLI_BIN
 // first (tests and custom installs), the PATH, nvm/fnm, then the usual places.
+// A zcode path found by installZcodeCli (for example under a custom npm
+// prefix) is remembered here too.
+let discoveredCli = ""
+export function resetDiscoveredCliForTests() {
+  discoveredCli = ""
+}
 export function findZcodeCli(env = process.env) {
   const explicit = env.CCX_ZCODE_CLI || env.ZCODE_CLI_BIN
   if (explicit) return executable(explicit) ? explicit : null
@@ -253,8 +295,328 @@ export function findZcodeCli(env = process.env) {
   ]
   // nvmBins yields full file paths, the PATH dirs need "zcode" appended.
   const candidates = [...dirs.map((d) => path.join(d, "zcode")), ...nvmBins(home, "zcode")]
+  if (discoveredCli) candidates.push(discoveredCli)
   for (const p of candidates) if (executable(p)) return p
   return null
+}
+
+// findNpm looks for the npm that belongs to the Node.js install findNode
+// uses, then PATH, nvm/fnm and the usual places.
+export function findNpm(env = process.env) {
+  const explicit = env.CCX_ZCODE_NPM
+  if (explicit) return executable(explicit) ? explicit : null
+  const home = env.HOME || os.homedir()
+  const names = process.platform === "win32" ? ["npm.cmd", "npm.exe", "npm"] : ["npm"]
+  const dirs = []
+  const node = findNode(env)
+  if (node) dirs.push(path.dirname(node))
+  dirs.push(...String(env.PATH || "").split(path.delimiter).filter(Boolean), path.join(home, ".local", "bin"), path.join(home, ".volta", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin")
+  const candidates = []
+  for (const d of dirs) for (const n of names) candidates.push(path.join(d, n))
+  for (const n of names) candidates.push(...nvmBins(home, n))
+  for (const p of candidates) if (executable(p)) return p
+  return null
+}
+
+// findKeyringModule locates @napi-rs/keyring bundled with the zcode npm
+// package (the module zcode itself reads its keychain item with). Walking up
+// from the CLI's real path covers both npm's global lib/node_modules layout
+// and local checkouts.
+export function findKeyringModule(cli) {
+  if (!cli) return ""
+  try {
+    let dir = path.dirname(fs.realpathSync(cli))
+    for (let i = 0; i < 12; i++) {
+      const candidate = path.join(dir, "node_modules", "@napi-rs", "keyring", "index.js")
+      if (fs.existsSync(candidate)) return candidate
+      const parent = path.dirname(dir)
+      if (parent === dir) break
+      dir = parent
+    }
+  } catch {}
+  return ""
+}
+
+function semverOrder(a, b) {
+  const [x, y] = [a, b].map((v) => String(v).split(".").map((n) => Number(n) || 0))
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]
+}
+
+const SEMVER = /^\d+\.\d+\.\d+$/
+const FALLBACK_APP_VERSION = "4.2.1"
+
+// zcodeAppVersion is the version the quota endpoints are asked as. ZCode
+// gates Start Plan billing by app_version: the version of the ZCode runtime
+// installed here, else ZCode.app's Info.plist, else the tested default.
+export function zcodeAppVersion(env = process.env) {
+  const forced = String(env.CCX_ZCODE_APP_VERSION || env.ZCODE_APP_VERSION || "").trim()
+  if (SEMVER.test(forced)) return forced
+  const root = path.join(zcodeHome(env), "runtime", "provider")
+  try {
+    const found = fs.readdirSync(root).flatMap((d) => {
+      try {
+        return fs.readdirSync(path.join(root, d))
+      } catch {
+        return []
+      }
+    })
+    const versions = found.filter((n) => SEMVER.test(n)).sort(semverOrder)
+    if (versions.length) {
+      const top = versions.at(-1)
+      if (semverOrder(top, FALLBACK_APP_VERSION) >= 0) return top
+    }
+  } catch {}
+  if (process.platform === "darwin") {
+    for (const app of ["/Applications/ZCode.app", path.join(env.HOME || os.homedir(), "Applications", "ZCode.app")]) {
+      const plist = path.join(app, "Contents", "Info.plist")
+      if (!fs.existsSync(plist)) continue
+      try {
+        const r = spawnSync("/usr/bin/plutil", ["-extract", "CFBundleShortVersionString", "raw", plist], { encoding: "utf8", timeout: 1500 })
+        const v = String(r.stdout || "").trim()
+        if (r.status === 0 && SEMVER.test(v)) return v
+      } catch {}
+    }
+  }
+  return FALLBACK_APP_VERSION
+}
+
+function uuidFromSeed(seed) {
+  const h = createHash("sha256").update(seed).digest("hex")
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${((parseInt(h[16], 16) & 3) | 8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`
+}
+
+// zcodeDeviceMid is the machine id ZCode sends as X-Device-Mid: the one the
+// ZCode CLI saved when it onboarded, else a stable id derived from this login.
+export function zcodeDeviceMid(env = process.env) {
+  try {
+    const record = JSON.parse(fs.readFileSync(path.join(zcodeHome(env), "v2", "onboarding-record.json"), "utf8"))
+    if (record && typeof record.deviceMid === "string" && record.deviceMid.trim()) return record.deviceMid.trim()
+  } catch {}
+  return uuidFromSeed(`zcode-cli-device\0${accountId(env)}`)
+}
+
+function childEnvWithNode(env, node) {
+  const out = { ...env }
+  const dir = node ? path.dirname(node) : ""
+  const have = String(env.PATH || "")
+  if (dir && !have.split(path.delimiter).includes(dir)) out.PATH = have ? `${dir}${path.delimiter}${have}` : dir
+  return out
+}
+
+function tailText(s, n = 400) {
+  const t = String(s || "").replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\s+/g, " ").trim()
+  return t.length > n ? "…" + t.slice(-n) : t
+}
+
+// installZcodeCli installs the ZCode CLI with npm, for Magpie's auth.cli
+// hook (it runs this when installed() says the CLI is missing). Resolves
+// once `zcode` exists; throws a short, actionable message otherwise.
+export function installZcodeCli(env = process.env, { signal, spawnImpl = spawn } = {}) {
+  const npm = findNpm(env)
+  if (!npm) {
+    return Promise.reject(new Error("未找到 npm：请先安装 Node.js LTS（https://nodejs.org），装好后回到 Magpie 再点「登录」。"))
+  }
+  const node = findNode(env)
+  const args = ["install", "-g", "zcode-app-cli", "--no-audit", "--no-fund"]
+  return new Promise((resolve, reject) => {
+    let child
+    try {
+      child = spawnImpl(npm, args, {
+        env: childEnvWithNode(env, node),
+        stdio: ["ignore", "pipe", "pipe"],
+        shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(npm),
+      })
+    } catch (e) {
+      reject(new Error(`无法启动 npm：${e?.message || e}`))
+      return
+    }
+    let output = ""
+    let finished = false
+    const timer = setTimeout(() => {
+      if (finished) return
+      finished = true
+      try { child.kill("SIGTERM") } catch {}
+      reject(new Error("安装 ZCode CLI 超时（npm install -g zcode-app-cli 超过 4 分钟），请在终端手动运行：npm install -g zcode-app-cli"))
+    }, 240_000)
+    const onAbort = () => {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      try { child.kill("SIGTERM") } catch {}
+      reject(new Error("安装 ZCode CLI 已取消"))
+    }
+    if (signal) {
+      if (signal.aborted) return onAbort()
+      signal.addEventListener("abort", onAbort, { once: true })
+    }
+    const add = (d) => {
+      output = (output + String(d)).slice(-8000)
+    }
+    child.stdout?.on("data", add)
+    child.stderr?.on("data", add)
+    child.on("error", (e) => {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      reject(new Error(`无法启动 npm：${e?.message || e}`))
+    })
+    child.on("exit", (code) => {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      if (signal) signal.removeEventListener("abort", onAbort)
+      if (code !== 0) {
+        const tail = tailText(output, 300)
+        reject(new Error(`npm install -g zcode-app-cli 失败（退出码 ${code ?? "?"}）${tail ? `：${tail}` : ""}。若提示权限不足，请在终端运行：sudo npm install -g zcode-app-cli`))
+        return
+      }
+      if (findZcodeCli(env)) {
+        resolve()
+        return
+      }
+      // npm's global prefix can be somewhere findZcodeCli does not scan
+      // (a custom ~/.npmrc prefix). Ask npm where it put the bin.
+      try {
+        const p = spawnSync(npm, ["prefix", "-g"], { env: childEnvWithNode(env, node), encoding: "utf8", timeout: 5000 })
+        const prefix = String(p.stdout || "").trim()
+        const bin = prefix ? (process.platform === "win32" ? path.join(prefix, "zcode.cmd") : path.join(prefix, "bin", "zcode")) : ""
+        if (bin && executable(bin)) {
+          discoveredCli = bin
+          resolve()
+          return
+        }
+      } catch {}
+      reject(new Error("npm 安装完成，但没有找到 zcode 可执行文件。请确认 Node.js 的全局 bin 目录在 PATH 中，或手动运行：npm install -g zcode-app-cli"))
+    })
+  })
+}
+
+function cleanOutput(s) {
+  return String(s || "").replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\s+/g, " ").trim()
+}
+
+// startZcodeCliLogin runs `zcode login --no-browser <region>` and resolves
+// once the CLI prints the sign-in URL. The returned child keeps polling in
+// the background: `done` resolves with its exit code once the browser flow
+// finishes, and `cancel()` kills it. Used by the plugin's browser sign-in
+// method; no secret is read or printed here.
+export function startZcodeCliLogin(region, env = process.env, { signal, spawnImpl = spawn, urlTimeoutMs = 30_000, loginTimeoutMs = 300_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const cli = findZcodeCli(env)
+    if (!cli) {
+      reject(new Error(CLI_INSTALL))
+      return
+    }
+    const node = findNode(env)
+    const site = region === "zai" ? "zai" : "bigmodel"
+    let child
+    try {
+      child = spawnImpl(cli, ["login", "--no-browser", site], {
+        env: childEnvWithNode(env, node),
+        stdio: ["ignore", "pipe", "pipe"],
+        shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(cli),
+      })
+    } catch (e) {
+      reject(new Error(`无法启动 zcode login：${e?.message || e}`))
+      return
+    }
+    let out = ""
+    let settled = false
+    let doneSettled = false
+    let resolveDone
+    let rejectDone
+    const done = new Promise((res, rej) => {
+      resolveDone = res
+      rejectDone = rej
+    })
+    // If nothing awaits `done` (for example an early failure) it must not
+    // become an unhandled rejection.
+    done.catch(() => {})
+    const kill = () => {
+      try { child.kill("SIGTERM") } catch {}
+      const t = setTimeout(() => {
+        try { if (child.exitCode === null) child.kill("SIGKILL") } catch {}
+      }, 1500)
+      if (typeof t.unref === "function") t.unref()
+    }
+    const finishDone = (fn, value) => {
+      if (doneSettled) return
+      doneSettled = true
+      fn(value)
+    }
+    let urlTimer = null
+    const cleanupUrlWait = () => {
+      if (urlTimer) clearTimeout(urlTimer)
+      urlTimer = null
+      if (signal) signal.removeEventListener("abort", onAbort)
+    }
+    const failStart = (err) => {
+      if (settled) return
+      settled = true
+      cleanupUrlWait()
+      finishDone(rejectDone, err)
+      reject(err)
+    }
+    const onAbort = () => {
+      kill()
+      failStart(Object.assign(new Error("登录 ZCode 已取消"), { name: "AbortError" }))
+    }
+    if (signal) {
+      if (signal.aborted) return onAbort()
+      signal.addEventListener("abort", onAbort, { once: true })
+    }
+    urlTimer = setTimeout(() => {
+      kill()
+      failStart(new Error("zcode login 没有返回登录链接（超时）。请在「终端」运行 zcode login 试试。"))
+    }, urlTimeoutMs)
+
+    const scan = () => {
+      if (settled) return
+      const text = cleanOutput(out)
+      const m = /https?:\/\/[^\s"'<>]+/.exec(text)
+      if (!m) return
+      settled = true
+      cleanupUrlWait()
+      const url = m[0]
+      let loginTimer = null
+      if (loginTimeoutMs > 0) {
+        loginTimer = setTimeout(() => {
+          kill()
+          finishDone(rejectDone, new Error("登录超时（5 分钟）。请重新点「登录」再试一次，或在「终端」运行 zcode login。"))
+        }, loginTimeoutMs)
+      }
+      child.once("exit", (code) => {
+        if (loginTimer) clearTimeout(loginTimer)
+        if (code === 0) finishDone(resolveDone, { code: 0 })
+        else finishDone(rejectDone, new Error(`zcode login 未完成（退出码 ${code ?? "?"}）${tailText(out, 180) ? `：${tailText(out, 180)}` : ""}`))
+      })
+      resolve({
+        url,
+        site,
+        child,
+        done,
+        cancel: () => {
+          kill()
+          finishDone(rejectDone, Object.assign(new Error("登录 ZCode 已取消"), { name: "AbortError" }))
+        },
+      })
+    }
+    const add = (d) => {
+      out = (out + String(d)).slice(-8000)
+      scan()
+    }
+    child.stdout?.on("data", add)
+    child.stderr?.on("data", add)
+    child.on("error", (e) => {
+      failStart(new Error(`无法启动 zcode login：${e?.message || e}`))
+    })
+    child.on("exit", (code) => {
+      // URL never arrived and the process already ended: surface why now
+      if (!settled) {
+        failStart(new Error(`zcode login 启动失败（退出码 ${code ?? "?"}）${tailText(out, 300) ? `：${tailText(out, 300)}` : ""}`))
+      }
+    })
+  })
 }
 
 // findNode finds the Node.js the zcode launcher and the MCP server need. It
@@ -518,7 +880,7 @@ export function lookupModel(model) {
   if (s.toLowerCase().startsWith(`${PROVIDER_ID}/`)) s = s.slice(PROVIDER_ID.length + 1)
   const low = s.toLowerCase()
   for (const m of MODEL_LIST) {
-    if (low === m.id || low === m.name.toLowerCase() || low === m.runtime.toLowerCase()) return m
+    if (low === m.id || low === m.name.toLowerCase() || low === m.runtime.toLowerCase() || low === displayModelName(m).toLowerCase()) return m
   }
   return null
 }
@@ -530,7 +892,7 @@ export function modelMap() {
     for (const e of m.efforts) variants[e] = { reasoningEffort: e }
     out[m.id] = {
       id: m.id,
-      name: m.name,
+      name: displayModelName(m),
       providerID: PROVIDER_ID,
       npm: NPM,
       api: { id: m.id, url: BASE_URL, npm: NPM },
@@ -2076,7 +2438,7 @@ export async function handleChat(request, body, env = process.env) {
 export function modelsResponse() {
   return jsonResponse(200, {
     object: "list",
-    data: MODEL_LIST.map((m) => ({ id: m.id, object: "model", created: 0, owned_by: PROVIDER_ID, name: m.name })),
+    data: MODEL_LIST.map((m) => ({ id: m.id, object: "model", created: 0, owned_by: PROVIDER_ID, name: displayModelName(m) })),
   })
 }
 
