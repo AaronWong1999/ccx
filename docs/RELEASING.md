@@ -4,11 +4,12 @@
 
 **Only tags release.** Installed copies run the newest `vX.Y.Z` tag, never `main` itself, so committing and pushing to `main` reaches nobody and triggers no update notice. The installed apps load the plugin from the user's local copy, so they follow the same tag. Tags must be exactly `vX.Y.Z`; anything else (for example `v0.1.0-beta`) is ignored by update checks.
 
-1. Set the same version in five places (a test checks the last one):
-   - `package.json`
+1. Set the same version in six places (a test checks them):
+   - `package.json` (also the version of the magpie plugin)
    - `plugins/ccx/lib/ccx/__init__.py`
    - `plugins/ccx/.claude-plugin/plugin.json`
    - `plugins/ccx/.codex-plugin/plugin.json`
+   - `plugins/ccx/.zcode-plugin/plugin.json`
    - `packaging/codex-directory/.codex-plugin/plugin.json`
 
    Claude only updates a plugin when the version changes, and `ccx` forces a reinstall whenever the installed version differs.

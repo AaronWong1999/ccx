@@ -191,16 +191,40 @@ Built in: Codex's own numbers (its app-server's `account/rateLimits/read`), Anti
 Using [CloudCLI](https://github.com/siteboon/claudecodeui)? The [ccx plugin](https://github.com/AaronWong1999/cloudcli-plugin-ccx) adds a tab for Claude / Codex usage and hands the open session between those two apps.<br>
 用 CloudCLI？[ccx 插件](https://github.com/AaronWong1999/cloudcli-plugin-ccx) 加一个标签页：显示 Claude / Codex 的额度，并在这两个 app 之间转交当前会话。
 
-Using [magpie](https://github.com/yetone/magpie)? This repository is also a magpie plugin: in magpie, open Plugins › Discover › Unofficial and add **ccx**, or run `magpie plugin add aaronwong1999/ccx`. Every agent magpie connects then gets `ccx_sessions` and `ccx_read`, so another agent or model can read a Claude Code, Codex or Antigravity conversation and carry on the task.<br>
-用 [magpie](https://github.com/yetone/magpie)？这个仓库本身也是 magpie 插件：在 magpie 的「插件 › 发现 › 非官方」里添加 **ccx**，或运行 `magpie plugin add aaronwong1999/ccx`。之后 magpie 接的每个 agent 都能读 Claude Code、Codex 或 Antigravity 的对话，换个 agent 或模型也能接着干。
+### Use ZCode CLI in magpie · 在 magpie 里用 ZCode CLI 额度
+
+This repository is also a [magpie](https://github.com/yetone/magpie) plugin. In magpie, open **Plugins › Discover › Unofficial** and add the card **ccx · ZCode CLI for Magpie**, or run `magpie plugin add aaronwong1999/ccx`. Magpie lists it as a provider named **ZCode CLI**: pick *Use this computer's ZCode CLI sign-in* and magpie gets `glm-5.4`, `glm-5.3`, `glm-5.3-flash`, `glm-5.2` and `glm-5-turbo`, each request run on this Mac by `zcode -p` with the ZCode / GLM coding-plan quota your `zcode` CLI is signed in to. Tool calls go back and forth through a small stdio MCP bridge, follow-up messages resume the zcode session, and reasoning text, effort levels and token usage are mapped into magpie's OpenAI-compatible API. The same plugin still gives every agent magpie connects `ccx_sessions` and `ccx_read`, to read a Claude Code, Codex, Antigravity or ZCode conversation and carry on the task.<br>
+这个仓库本身也是 [magpie](https://github.com/yetone/magpie) 插件。在 magpie 的「插件 › 发现 › 非官方」里添加 **ccx · ZCode CLI for Magpie**，或运行 `magpie plugin add aaronwong1999/ccx`。magpie 会把它显示为名为 **ZCode CLI** 的供应商：选「使用本机 ZCode CLI 的登录」后，magpie 就能用 `glm-5.4`、`glm-5.3`、`glm-5.3-flash`、`glm-5.2`、`glm-5-turbo` 五个模型，每次请求都由这台 Mac 上的 `zcode -p` 完成，花的是你 `zcode` 命令行已登录的那份 ZCode / GLM 编程套餐额度。工具调用通过内置的 stdio MCP 桥来回传递，后续消息会接着用同一个 zcode 会话，思考内容、推理档位和 token 用量都会映射到 magpie 的 OpenAI 兼容接口。同一个插件仍然会给 magpie 接的每个 agent 提供 `ccx_sessions` 和 `ccx_read`，可读取 Claude Code、Codex、Antigravity 或 ZCode 的对话并接着干。
+
+What you need · 需要准备：
+
+- `zcode` installed and signed in (`zcode login` in Terminal; from [kingsword09/zcode-cli](https://github.com/kingsword09/zcode-cli)). ccx never handles your ZCode sign-in and never decrypts your credentials; it only checks that the credential file exists.<br>`zcode` 已安装并已登录（在终端里运行一次 `zcode login`；来自 [kingsword09/zcode-cli](https://github.com/kingsword09/zcode-cli)）。ccx 不接管 ZCode 的登录，也不会解密凭据，只检查凭据文件是否存在。
+- Node.js 22.19+ (what zcode itself needs). The plugin looks for it beside `zcode`, on `PATH`, in nvm/fnm and the usual install locations, so a GUI-launched magpie finds an nvm install too.<br>Node.js 22.19 或更高（zcode 本身的要求）。插件会在 `zcode` 旁边、`PATH`、nvm/fnm 以及常见安装位置查找，从图形界面启动的 magpie 也能找到 nvm 里装的版本。
+
+> **macOS keychain prompt: enter your Mac login password and allow · macOS 钥匙串弹窗：输入 Mac 登录密码并允许**
+>
+> The first time magpie (or any `zcode -p` run outside zcode's own app) uses your ZCode login, macOS shows a keychain prompt: *“security”想要使用你储存在钥匙串中的“ZCode Credential Encryption”中的机密信息*. Enter your **Mac login password** and click **始终允许 (Always Allow)** — not 拒绝 (Deny). **允许 (Allow)** works for that run only, so macOS asks again the next time; **始终允许** remembers it and stops the repeated prompt.
+>
+> 第一次在 magpie 里（或任何不在 zcode 自己 app 里的 `zcode -p`）使用 ZCode 登录时，macOS 会弹出钥匙串窗口：「“security”想要使用你储存在钥匙串中的“ZCode Credential Encryption”中的机密信息」。请输入 **Mac 登录密码**，然后点 **始终允许**（不要点「拒绝」）。只点「允许」这一次能用，但下次还会再问；点「始终允许」后就不会反复弹窗。
+>
+> This is expected and safe: zcode encrypts its own login with a key kept in your login keychain under that name and calls macOS's `security` tool to unlock it. Without it zcode cannot sign in and every request fails. The prompt comes from zcode's own credential handling, not from ccx reading anything from your keychain.
+>
+> 这是正常且必要的：zcode 用它存在登录钥匙串里、名为 “ZCode Credential Encryption” 的密钥加密自己的登录信息，并通过系统的 `security` 工具解锁。不允许的话 `zcode` 无法登录，所有请求都会失败。弹窗来自 zcode 自己的凭据处理，不是 ccx 在读取你的钥匙串。
+>
+> On an unattended Mac (for example one you only reach remotely), set `ZCODE_CREDENTIAL_SECRET_FILE` to the absolute path of a file holding your credential secret **before** running `zcode login`. It only applies to credentials saved after that and does not migrate an existing keychain-backed login.
+>
+> 无人值守的 Mac（比如只能远程访问的机器）可以在运行 `zcode login` **之前**把 `ZCODE_CREDENTIAL_SECRET_FILE` 设为存放凭据密钥的文件的绝对路径。它只对之后保存的凭据生效，不会迁移已经在钥匙串里的登录。
 
 ## FAQ · 常见问题
 
 **Does ccx upload my code or conversation to its own service?** No. Sync runs on your Mac; Codex data goes only through Codex's own app-server API. Cloud sessions are read by Claude Code's and Codex's own CLIs with their own sign-in; ccx does not handle their sign-in. Antigravity is read and written through its own local service and its `agentapi` command; a task you send to Antigravity becomes a message in your own Antigravity conversation, like one you typed. ZCode is read from its own database and written through its own import, on your Mac. The receiving coding app uses its own model service as usual. ccx itself reaches GitHub only to install and check for updates.<br>
 **ccx 会把代码或对话传到自己的服务吗？** 不会。同步在本机进行；Codex 的数据只通过 Codex 自己的 app-server 接口读写。云端会话由 Claude Code 和 Codex 自己的命令行用它们自己的登录读取，ccx 不接管这些 app 的登录。Antigravity 通过它自己的本机服务和 `agentapi` 命令读写；你传到 Antigravity 的任务会成为你自己 Antigravity 对话里的一条消息，和你手动输入的一样。ZCode 从它自己的数据库读取，通过它自己的导入接口写入，都在本机。接收任务的 coding app 仍像平常一样调用自己的模型服务。ccx 本身只在安装和检查更新时访问 GitHub。
 
-**Does it bypass usage limits?** No. You use your own Claude, ChatGPT/Codex, Antigravity and ZCode accounts, each within its own limits; ccx only moves the task between them.<br>
-**这是在绕过额度限制吗？** 不是。你用的是自己的 Claude、ChatGPT/Codex、Antigravity 和 ZCode 账号，各自在各自的额度内；ccx 只是在它们之间搬运任务。
+**Does it bypass usage limits?** No. You use your own Claude, ChatGPT/Codex, Antigravity and ZCode accounts, each within its own limits; ccx only moves the task between them. The magpie ZCode CLI provider is no exception: every request runs through your own `zcode` CLI and the ZCode / GLM coding-plan quota that login has, using no other account and no decrypted credentials; when the plan is out of balance, zcode says so and magpie shows that error.<br>
+**这是在绕过额度限制吗？** 不是。你用的是自己的 Claude、ChatGPT/Codex、Antigravity 和 ZCode 账号，各自在各自的额度内；ccx 只是在它们之间搬运任务。magpie 的 ZCode CLI 供应商也一样：每次请求都走你自己的 `zcode` 命令行和它登录的 ZCode / GLM 编程套餐额度，不借用别的账号，也不解密凭据；套餐额度用尽时，zcode 会直接报错，magpie 把错误显示出来。
+
+**Why does macOS keep asking about "ZCode Credential Encryption"?** That keychain item is zcode's own encrypted login, and `zcode -p` calls macOS's `security` tool to unlock it every time it runs outside zcode's app. Enter your Mac login password and choose **始终允许 (Always Allow)**, not 拒绝; if you pick 允许 (Allow) it works once and asks again next time. ccx never reads or decrypts that key itself.<br>
+**为什么 macOS 总是问 “ZCode Credential Encryption”？** 那个钥匙串条目是 zcode 自己加密保存的登录信息，`zcode -p` 每次在 zcode 自己的 app 之外运行都要调用系统的 `security` 工具解锁。输入 Mac 登录密码后点 **始终允许**（不要点「拒绝」）；如果点的是「允许」，这一次能用，下次还会再弹。ccx 自己不读、也不解密这个密钥。
 
 **Windows, Linux, or the standalone CLIs?** Not yet: ccx needs macOS 13+ and at least two supported desktop apps: Claude, Codex, Antigravity and ZCode. It uses their local data and bundled services; standalone CLI-only setups are not supported.<br>
 **支持 Windows、Linux 或单独的命令行版吗？** 暂时不支持：ccx 需要 macOS 13+，以及 Claude、Codex、Antigravity、ZCode 桌面版中的至少两个；它使用这些 app 的本机数据和内置服务，暂不支持只装独立 CLI 的组合。
@@ -265,8 +289,8 @@ git clone https://github.com/aaronwong1999/ccx && cd ccx
 python3 -m unittest discover -s tests   # needs none of the apps · 不需要安装任何一个 app
 ```
 
-`plugins/ccx/` is the plugin, with both a `.claude-plugin` and a `.codex-plugin` manifest; `lib/ccx/` is the core in standard-library Python 3.9+, including the Antigravity adapter and plugin installer. `menubar/` is the Swift menu bar app. Releases: [docs/RELEASING.md](docs/RELEASING.md).<br>
-`plugins/ccx/` 是插件本体，同时带有 `.claude-plugin` 和 `.codex-plugin` 两套清单；`lib/ccx/` 是核心代码，含 Antigravity 适配器和插件安装逻辑，只用 Python 3.9+ 标准库。`menubar/` 是 Swift 写的菜单栏程序。发布流程见 [docs/RELEASING.md](docs/RELEASING.md)。
+`plugins/ccx/` is the plugin, with both a `.claude-plugin` and a `.codex-plugin` manifest; `lib/ccx/` is the core in standard-library Python 3.9+, including the Antigravity adapter and plugin installer. `menubar/` is the Swift menu bar app. `magpie/` is the magpie plugin: the ZCode CLI provider (`zcode-cli.mjs`, `zcode-cli-core.mjs`, `zcode-cli-mcp.mjs`) plus the `ccx_sessions` / `ccx_read` tools; its tests run with `bun test magpie`. Releases: [docs/RELEASING.md](docs/RELEASING.md).<br>
+`plugins/ccx/` 是插件本体，同时带有 `.claude-plugin` 和 `.codex-plugin` 两套清单；`lib/ccx/` 是核心代码，含 Antigravity 适配器和插件安装逻辑，只用 Python 3.9+ 标准库。`menubar/` 是 Swift 写的菜单栏程序。`magpie/` 是 magpie 插件：ZCode CLI 供应商（`zcode-cli.mjs`、`zcode-cli-core.mjs`、`zcode-cli-mcp.mjs`）以及 `ccx_sessions` / `ccx_read` 工具，测试用 `bun test magpie` 运行。发布流程见 [docs/RELEASING.md](docs/RELEASING.md)。
 
 ---
 

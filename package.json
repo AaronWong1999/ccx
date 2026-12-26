@@ -1,14 +1,34 @@
 {
   "name": "ccx-claudecodex",
-  "version": "0.2.16",
+  "version": "0.3.0",
   "private": true,
-  "description": "ccx for magpie: every agent magpie connects can list Claude Code, Codex, Antigravity and ZCode conversations and read one to carry on the task. ccx itself is a macOS app and plugins; this file only makes the repository a magpie plugin.",
+  "description": "ccx for magpie: a ZCode CLI provider that runs `zcode -p` so Magpie can use your own ZCode / GLM quota, plus tools to list and read Claude Code, Codex, Antigravity and ZCode conversations and hand tasks over. ccx itself is a macOS app and plugins; this file makes the repository a magpie plugin.",
   "type": "module",
   "main": "./magpie/index.mjs",
-  "keywords": ["magpie-plugin", "magpie", "magpie-tools", "claude-code", "codex", "antigravity", "gemini", "zcode", "glm", "handoff"],
+  "keywords": [
+    "magpie-plugin",
+    "magpie",
+    "magpie-provider",
+    "zcode-cli",
+    "zcode-cli-for-magpie",
+    "zcode",
+    "glm",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "handoff"
+  ],
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/aaronwong1999/ccx.git" },
   "magpie": {
-    "icon": "https://raw.githubusercontent.com/aaronwong1999/ccx/main/plugins/ccx/.claude-plugin/icon.png"
+    "icon": "https://raw.githubusercontent.com/aaronwong1999/ccx/main/plugins/ccx/.claude-plugin/icon.png",
+    "name": "ccx · ZCode CLI for Magpie",
+    "summary": {
+      "en": "ZCode CLI provider for Magpie: use your ZCode / GLM coding-plan quota through `zcode -p`, plus ccx's Claude Code, Codex, Antigravity and ZCode conversation handoff tools.",
+      "zh": "ccx 的 ZCode CLI 供应商：通过 zcode -p 在 Magpie 里使用本机 ZCode / GLM 额度，并保留 Claude Code、Codex、Antigravity、ZCode 对话交接工具。"
+    },
+    "providers": {
+      "zcode-cli": { "localFolder": true }
+    }
   }
 }

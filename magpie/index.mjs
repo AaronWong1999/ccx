@@ -1,8 +1,14 @@
-// Claude Code, Codex, Antigravity and ZCode conversations as tools magpie offers every agent (its
-// MCP server /mcp/magpie/tools), through ccx. An agent on any model can list
-// them and read one to pick up the task where it stopped. Nothing here writes
-// or opens an app.
+// Everything this repository offers Magpie:
+//  - CcxTools: Claude Code, Codex, Antigravity and ZCode conversations as tools magpie offers
+//    every agent (its MCP server /mcp/magpie/tools), through ccx. An agent on any model can
+//    list them and read one to pick up the task where it stopped. Nothing here writes or opens
+//    an app.
+//  - ZcodeCliProvider: ZCode CLI (zcode -p) as a model provider (`zcode-cli`), so a ZCode /
+//    GLM coding-plan quota can be used in Magpie.
+// magpie takes every function this file exports as a plugin server, so only plugins are
+// exported here; helpers live in ccx.mjs and zcode-cli-core.mjs.
 import { parseJson, readArgs, run, sessionsArgs } from "./ccx.mjs"
+export { ZcodeCliProvider } from "./zcode-cli.mjs"
 
 const APP = {
   type: "string",
