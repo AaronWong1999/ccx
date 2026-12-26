@@ -537,8 +537,9 @@ exit 1
   chmodSync(badNpm, 0o755)
   const envBad = { HOME: join(root, "install-home-bad"), PATH: "/usr/bin:/bin", CCX_ZCODE_NPM: badNpm }
   await expect(installZcodeCli(envBad)).rejects.toThrow(/npm install -g zcode-app-cli 失败.*sudo npm install -g zcode-app-cli/s)
-  // no npm at all: points at Node.js LTS
-  const envNoNpm = { HOME: join(root, "install-home-none"), PATH: join(root, "empty-bin") }
+  // no npm at all: points at Node.js LTS. Name a missing npm explicitly, so a
+  // CI machine with /usr/local/bin/npm is never asked to install for real.
+  const envNoNpm = { HOME: join(root, "install-home-none"), PATH: join(root, "empty-bin"), CCX_ZCODE_NPM: join(root, "no-such-npm") }
   await expect(installZcodeCli(envNoNpm)).rejects.toThrow(/Node\.js LTS|nodejs\.org/)
   resetDiscoveredCliForTests()
 
