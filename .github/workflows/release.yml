@@ -45,8 +45,15 @@ jobs:
         run: |
           notes="docs/releases/${GITHUB_REF_NAME#v}.md"
           asset="ccx-${GITHUB_REF_NAME#v}-macos.zip"
-          if [ -f "$notes" ]; then
-            gh release create "$GITHUB_REF_NAME" --title "ccx $GITHUB_REF_NAME · Claude ⇄ Codex ⇄ Antigravity ⇄ ZCode" --notes-file "$notes" "$RUNNER_TEMP/$asset"
+          title="ccx $GITHUB_REF_NAME · Claude ⇄ Codex ⇄ Antigravity ⇄ ZCode"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # A retry after a runner outage: replace the asset in place.
+            gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/$asset" --clobber
+            if [ -f "$notes" ]; then
+              gh release edit "$GITHUB_REF_NAME" --title "$title" --notes-file "$notes"
+            fi
+          elif [ -f "$notes" ]; then
+            gh release create "$GITHUB_REF_NAME" --title "$title" --notes-file "$notes" "$RUNNER_TEMP/$asset"
           else
             gh release create "$GITHUB_REF_NAME" --title "ccx - claudecodex $GITHUB_REF_NAME" --generate-notes "$RUNNER_TEMP/$asset"
           fi
