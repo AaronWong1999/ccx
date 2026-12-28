@@ -1080,12 +1080,18 @@ class Usage(Base):
         from datetime import datetime, timezone
         return datetime.fromtimestamp(t, timezone.utc).isoformat()
 
-    def monitor_snap(self, pct, label="ok", age=60, resets_in=3600, stale=False):
+    def monitor_snap(self, pct, label="ok", age=60, resets_in=3600, stale=False,
+                     confidence="official", week_pct=None, week_confidence="unknown"):
         now = time.time()
-        return {"schema_version": "1.0", "generated_at": self.iso(now - age), "stale": stale,
+        snap = {"schema_version": "1.0", "generated_at": self.iso(now - age), "stale": stale,
+                "confidence": confidence,
                 "limits": {"five_hour": {"used_percentage": pct, "resets_at": self.iso(now + resets_in),
-                                         "resets_at_epoch": int(now + resets_in), "confidence": "local_estimate"}},
+                                         "resets_at_epoch": int(now + resets_in), "confidence": confidence},
+                           "seven_day": {"used_percentage": week_pct, "resets_at": self.iso(now + 86400) if week_pct is not None else None,
+                                         "resets_at_epoch": int(now + 86400) if week_pct is not None else None,
+                                         "confidence": week_confidence if week_pct is not None else "unknown"}},
                 "status": {"code": 0, "label": label}}
+        return snap
 
     def tool(self, name, output, code=0):
         """A fake usage CLI that prints `output` and logs each run."""
@@ -1129,6 +1135,58 @@ class Usage(Base):
         self.assertEqual(self.u.usage()["claude"]["level"], "limit")
         self.assertEqual(self.u.usage()["claude"]["source"], "claude-monitor")
         self.assertEqual(Path(f"{exe}.runs").read_text().count("run"), 1)  # cached between menu refreshes
+
+    def test_claude_monitor_local_estimate_is_not_a_real_limit(self):
+        # The exact snapshot claude-monitor prints with its default
+        # `--plan custom`: 31,472 tokens against its guessed 19,000-token limit
+        # (165.6%) while Anthropic's real 5-hour window is only ~4% used.
+        now = time.time()
+        local = {"generated_at": self.iso(now - 60), "stale": False, "confidence": "local_estimate",
+                 "plan": "custom", "limits": {"five_hour": {"used_percentage": 165.6, "tokens_used": 31472,
+                                                            "token_limit": 19000, "resets_at_epoch": int(now + 3600),
+                                                            "confidence": "local_estimate"},
+                                              "seven_day": {"used_percentage": None, "confidence": "unknown"}},
+                 "status": {"code": 11, "label": "limit_hit"}}
+        self.u.STATE_FILE.write_text(json.dumps(local))
+        self.assertEqual(self.u.usage(), {"available": False})
+        self.assertNotIn("switch", self.u.usage())
+        # Also from a one-shot run when there is no state file, and from older
+        # snapshots that carry no confidence at all.
+        self.u.STATE_FILE.unlink()
+        self.tool("claude-monitor", local, code=11)
+        self.assertNotIn("claude", self.u.usage())
+        self.u.CACHE.unlink()
+        legacy = self.monitor_snap(120, "limit_hit")
+        legacy.pop("confidence")
+        legacy["limits"]["five_hour"].pop("confidence")
+        del legacy["limits"]["seven_day"]
+        self.u.STATE_FILE.write_text(json.dumps(legacy))
+        self.assertNotIn("claude", self.u.usage())
+        # A near-limit local estimate is no reason to suggest switching either.
+        self.u.STATE_FILE.write_text(json.dumps({**local, "limits": {**local["limits"], "five_hour": {
+            **local["limits"]["five_hour"], "used_percentage": 92}, "status": {"code": 0, "label": "ok"}}}))
+        self.assertNotIn("claude", self.u.usage())
+        # Claude's own numbers (status line capture) in the same snapshot are used.
+        self.u.STATE_FILE.write_text(json.dumps(self.monitor_snap(4, confidence="official")))
+        c = self.u.usage()["claude"]
+        self.assertEqual((c["level"], c["used_percentage"], c["source"]), ("ok", 4, "claude-monitor"))
+
+    def test_claude_monitor_official_weekly_window(self):
+        # The usage API reading carries confidence="experimental".
+        self.u.STATE_FILE.write_text(json.dumps(self.monitor_snap(3, confidence="experimental",
+                                                                  week_pct=100, week_confidence="experimental")))
+        c = self.u.usage()["claude"]
+        self.assertEqual((c["level"], c.get("window")), ("limit", "weekly"))
+        self.u.STATE_FILE.write_text(json.dumps(self.monitor_snap(3, confidence="official",
+                                                                  week_pct=50, week_confidence="official")))
+        c = self.u.usage()["claude"]
+        self.assertEqual((c["level"], c["weekly_used_percentage"]), ("ok", 50))
+        # An estimated weekly window next to an official 5-hour one is dropped.
+        self.u.STATE_FILE.write_text(json.dumps(self.monitor_snap(3, confidence="official",
+                                                                  week_pct=120, week_confidence="local_estimate")))
+        c = self.u.usage()["claude"]
+        self.assertEqual(c["level"], "ok")
+        self.assertNotIn("weekly_used_percentage", c)
 
     def test_codexbar_covers_both_apps_and_comes_first(self):
         self.u.STATE_FILE.write_text(json.dumps(self.monitor_snap(10)))

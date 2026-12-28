@@ -183,10 +183,10 @@ Built in: Codex's own numbers (its app-server's `account/rateLimits/read`), Anti
 | [Agent Sessions](https://github.com/jazzyalex/agent-sessions) | the Claude snapshot its usage meter saves, `~/Library/Application Support/com.triada.AgentSessions/claude_usage_latest.json` | Claude's 5-hour and weekly windows |
 | [ccstatusline](https://github.com/sirmalloc/ccstatusline) | its usage cache, `~/.cache/ccstatusline/usage.json` (written only when it calls the usage API itself, not while Claude Code's own rate limits cover its widgets) | Claude's 5-hour and weekly windows |
 | [CCometixLine](https://github.com/Haleclipse/CCometixLine) | its usage cache, `~/.claude/ccline/.api_usage_cache.json` | Claude's 5-hour window |
-| [Claude Code Usage Monitor](https://github.com/Maciek-roboblog/Claude-Code-Usage-Monitor) | its `--write-state` file, or `claude-monitor --once --output json` | Claude's 5-hour window, near and used up |
+| [Claude Code Usage Monitor](https://github.com/Maciek-roboblog/Claude-Code-Usage-Monitor) | its `--write-state` file, or `claude-monitor --once --output json`; only readings marked `official` (from Claude Code's status line) or `experimental` (its usage API), never its `local_estimate` | Claude's 5-hour window, near and used up |
 | [ccusage](https://github.com/ccusage/ccusage) | `ccusage blocks --json --token-limit max` | a heads-up when the current block is on pace to pass your largest one |
 
-内置读取三家自己报告的额度：Codex、Antigravity，以及 Claude Code 使用时为你的账号拉取的 5 小时和每周额度（和它的 `/usage` 一致）。Claude Code 闲置超过一小时后，装了上面任一工具时也会用它们的读数。
+内置读取三家自己报告的额度：Codex、Antigravity，以及 Claude Code 使用时为你的账号拉取的 5 小时和每周额度（和它的 `/usage` 一致）。Claude Code 闲置超过一小时后，装了上面任一工具时也会用它们的读数；claude-monitor 自己按猜测的 token 上限估算的 `local_estimate` 不会被采用（它可能在真实额度几乎没动时就报“用完”）。
 
 Using [CloudCLI](https://github.com/siteboon/claudecodeui)? The [ccx plugin](https://github.com/AaronWong1999/cloudcli-plugin-ccx) adds a tab for Claude / Codex usage and hands the open session between those two apps.<br>
 用 CloudCLI？[ccx 插件](https://github.com/AaronWong1999/cloudcli-plugin-ccx) 加一个标签页：显示 Claude / Codex 的额度，并在这两个 app 之间转交当前会话。

@@ -27,6 +27,10 @@ and only through its documented output:
   `~/Library/Application Support/com.triada.AgentSessions/claude_usage_latest.json`.
 - Claude Code Usage Monitor: the state file `claude-monitor --write-state` keeps
   current, or else a `claude-monitor --once --output json` snapshot (Claude).
+  Only its readings of Claude's own numbers — the status-line capture
+  (`"official"`) and the usage API (`"experimental"`) — are used: its
+  `"local_estimate"` percentages come from a guessed token limit, not from
+  Anthropic, so they can pass 100% while the real quota is nearly untouched.
 - ccusage: `ccusage blocks --json --token-limit max` (Claude; it only knows your
   largest 5-hour block so far, not the real limit, so it never reports "limit").
 
@@ -304,7 +308,8 @@ def _read_json(path: Path):
         return None
 
 
-def _claude_window(five, five_reset, week, week_reset, source: str, now: float) -> Dict[str, dict]:
+def _claude_window(five, five_reset, week, week_reset, source: str, now: float,
+                   limit_hit=False) -> Dict[str, dict]:
     """Claude's window from a status line's copy of the official limits: the weekly
     one when it is used up, else the 5-hour one."""
     week_ok = isinstance(week, (int, float))
@@ -313,7 +318,7 @@ def _claude_window(five, five_reset, week, week_reset, source: str, now: float) 
                                   week_pct=week, week_resets=week_reset)}
     if not isinstance(five, (int, float)):
         return {}
-    return {"claude": _window(five, five_reset, source, now,
+    return {"claude": _window(five, five_reset, source, now, limit_hit=limit_hit,
                               week_pct=week if week_ok else None, week_resets=week_reset)}
 
 
@@ -423,6 +428,13 @@ def magpie(now: float) -> Dict[str, dict]:
     return found
 
 
+def _monitor_official(window, snap: dict) -> bool:
+    """A claude-monitor window that carries Claude's own numbers, not its
+    estimate from a guessed token limit. Older snapshots have no confidence."""
+    confidence = window.get("confidence") if isinstance(window, dict) else None
+    return (confidence or snap.get("confidence")) in ("official", "experimental")
+
+
 def claude_monitor(now: float) -> Dict[str, dict]:
     try:
         snap = json.loads(STATE_FILE.read_text())
@@ -435,12 +447,23 @@ def claude_monitor(now: float) -> Dict[str, dict]:
         snap = _cli("claude-monitor", ["--once", "--output", "json"], now)
     if not isinstance(snap, dict) or snap.get("stale"):
         return {}
-    five = (snap.get("limits") or {}).get("five_hour") or {}
-    if five.get("used_percentage") is None:
+    limits = snap.get("limits") or {}
+    raw_five, raw_week = limits.get("five_hour") or {}, limits.get("seven_day") or {}
+    # A local_estimate (claude-monitor's own token counting against a guessed
+    # limit, 19k tokens for an unconfigured "custom" plan) is not Anthropic's
+    # quota: it often reads past 100% when the real window is barely used.
+    # Using it would announce "used up" and reset times that are simply wrong.
+    five = raw_five if _monitor_official(raw_five, snap) else {}
+    week = raw_week if _monitor_official(raw_week, snap) else {}
+    if not five and not week:
         return {}
-    limit_hit = (snap.get("status") or {}).get("label") == "limit_hit"
-    return {"claude": _window(five["used_percentage"], five.get("resets_at_epoch") or five.get("resets_at"),
-                              "claude-monitor", now, limit_hit=limit_hit)}
+    five_pct, week_pct = five.get("used_percentage"), week.get("used_percentage")
+    limit_hit = bool(five) and (snap.get("status") or {}).get("label") == "limit_hit" \
+        and isinstance(five_pct, (int, float))
+    return _claude_window(five_pct, five.get("resets_at_epoch") or five.get("resets_at"),
+                          week_pct if isinstance(week_pct, (int, float)) else None,
+                          week.get("resets_at_epoch") or week.get("resets_at"),
+                          "claude-monitor", now, limit_hit=limit_hit)
 
 
 def ccusage(now: float) -> Dict[str, dict]:

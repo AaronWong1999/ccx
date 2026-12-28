@@ -1,6 +1,6 @@
 {
   "name": "ccx-claudecodex",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "description": "ccx (Claude Code / Codex / ZCode handoff tools) + a Magpie ZCode CLI provider: sign in with the local zcode CLI, run zcode -p, use your own ZCode / GLM quota in Magpie, and see remaining tokens, expiry time and context windows on the provider card.",
   "type": "module",
