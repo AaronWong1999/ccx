@@ -60,10 +60,12 @@ const provider = slash >= 0 ? model.slice(0, slash) : model;
 const runtime = slash >= 0 ? model.slice(slash + 1) : "";
 const rec = { argv, prompt, model, provider, runtime, effort, resume, cwd, disallowed, attaches, settingsFile, settings, node: process.env.ZCODE_NODE || null, path: process.env.PATH || "", noColor: process.env.NO_COLOR || null };
 if (process.env.FAKE_ZCODE_LOG) fs.appendFileSync(process.env.FAKE_ZCODE_LOG, JSON.stringify(rec) + "\n");
+if (process.env.FAKE_ZCODE_PIDFILE) fs.writeFileSync(process.env.FAKE_ZCODE_PIDFILE, String(process.pid));
 
 function die(msg) { process.stderr.write(msg + "\n"); process.exit(1); }
 const hit = (value, csv) => !!csv && (csv.trim() === "*" || csv.split(",").map((s) => s.trim()).includes(value));
 if (hit(provider, process.env.FAKE_ZCODE_FAIL_REGISTRY || "")) die("Error: Provider Registry 中不存在 Model: " + model);
+if (hit(provider, process.env.FAKE_ZCODE_BUSY || "")) die("ProviderBusinessError: Too many requests in progress. Please try again later.");
 if (hit(provider, process.env.FAKE_ZCODE_QUOTA || "")) die("ProviderBusinessError: Insufficient Start Plan balance. Switch models or subscribe to a Coding Plan.");
 if (hit(provider, process.env.FAKE_ZCODE_AUTH_FAIL || "")) die("Error: not signed in. Run zcode login.");
 if (resume && hit(resume, process.env.FAKE_ZCODE_SESSION_MISSING || "")) die("Error: Session not found: " + resume);
@@ -180,6 +182,8 @@ process.env.FAKE_ZCODE_LOG = fakeLog
 
 const FAKE_ENV_KEYS = [
   "FAKE_ZCODE_FAIL_REGISTRY",
+  "FAKE_ZCODE_BUSY",
+  "FAKE_ZCODE_PIDFILE",
   "FAKE_ZCODE_QUOTA",
   "FAKE_ZCODE_AUTH_FAIL",
   "FAKE_ZCODE_TEXT",
@@ -956,6 +960,66 @@ test("falls back to a fresh transcript when the stored zcode session is gone", a
   expect(calls[2].prompt).toContain("[user]\nq1")
   expect(calls[2].prompt).toContain("[assistant]\nanswer one")
   expect(calls[2].prompt).toContain("[user]\nq3")
+})
+
+test("treats zcode's concurrency cap as a transient 429 and stops trying account providers", async () => {
+  process.env.FAKE_ZCODE_BUSY = "*"
+  const started = Date.now()
+  let res = await chat({ model: "glm-5.4", stream: true, messages: [{ role: "user", content: "hi" }] })
+  expect(res.status).toBe(429)
+  expect(res.headers.get("retry-after")).toBe("5")
+  let body = await res.json()
+  expect(body.error.type).toBe("rate_limit_error")
+  expect(body.error.code).toBe("rate_limit_exceeded")
+  expect(body.error.message).toContain("Too many requests in progress")
+  expect(body.error.message).toContain("concurrency limit")
+  expect(body.error.message).not.toContain("tried:")
+  expect(invocations()).toHaveLength(1)
+  expect(Date.now() - started).toBeLessThan(3000)
+
+  // even after a registry miss on the first candidate, a busy account stops
+  // the walk instead of asking every remaining account plan
+  rmSync(fakeLog, { force: true })
+  process.env.FAKE_ZCODE_FAIL_REGISTRY = "account:bigmodel-individual-coding-plan"
+  res = await chat({ model: "glm-5.4", stream: true, messages: [{ role: "user", content: "hi again" }] })
+  expect(res.status).toBe(429)
+  body = await res.json()
+  expect(body.error.code).toBe("rate_limit_exceeded")
+  expect(body.error.message).not.toContain("tried:")
+  expect(invocations()).toHaveLength(2)
+})
+
+test("kills zcode -p when the caller aborts before the first token", async () => {
+  process.env.FAKE_ZCODE_SLOW_MS = "5000"
+  const pidfile = join(root, "slow.pid")
+  process.env.FAKE_ZCODE_PIDFILE = pidfile
+  const ac = new AbortController()
+  const pending = loader
+    .fetch("http://127.0.0.1:9/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "glm-5.4", stream: true, messages: [{ role: "user", content: "slow" }] }),
+      signal: ac.signal,
+    })
+    .then((r) => r.text())
+    .then(() => null, (e) => e)
+  for (let i = 0; i < 80 && !existsSync(pidfile); i++) await new Promise((r) => setTimeout(r, 25))
+  expect(existsSync(pidfile)).toBe(true)
+  const pid = Number(readFileSync(pidfile, "utf8"))
+  ac.abort()
+  const err = await pending
+  expect(err).toBeTruthy()
+  let gone = false
+  for (let i = 0; i < 80; i++) {
+    try {
+      process.kill(pid, 0)
+    } catch {
+      gone = true
+      break
+    }
+    await new Promise((r) => setTimeout(r, 25))
+  }
+  expect(gone).toBe(true)
 })
 
 test("reports quota, auth and registry failures as HTTP errors", async () => {

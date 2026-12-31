@@ -1282,6 +1282,18 @@ export function normalizeZcodeError(err, stderr = "") {
     out.type = "invalid_request_error"
     out.code = "session_not_found"
   } else if (
+    /too many requests in progress|too many concurrent|concurren(?:t|cy)[^\n]*(?:requests?|calls?|sessions?)[^\n]*(?:limit|in progress)|concurrency[^\n]*limit|并发.{0,8}(?:请求|数)?(?:过多|过高|超限|达到上限|限制)/i.test(hay)
+  ) {
+    // ZCode's per-account in-flight concurrency cap, not a spent quota. Read
+    // as insufficient_quota this was tried as every account provider in turn
+    // (40s) and Magpie rested the provider as out of credit.
+    out.busy = true
+    out.status = 429
+    out.type = "rate_limit_error"
+    out.code = "rate_limit_exceeded"
+    out.retryAfter = 5
+    if (!/concurren/i.test(out.message)) out.message = `${out.message} (ZCode account concurrency limit)`
+  } else if (
     /insufficient|余额不足|额度不足|quota[^\n]*(exceeded|exhausted)|rate.?limit|too many requests|\b429\b/i.test(hay)
   ) {
     out.quota = true
@@ -1298,7 +1310,7 @@ export function normalizeZcodeError(err, stderr = "") {
 }
 
 function candidateFailure(errors, tried, runtime) {
-  const meaningful = errors.find((e) => !e.registry && !e.sessionMissing)
+  const meaningful = errors.find((e) => e.busy) || errors.find((e) => !e.registry && !e.sessionMissing)
   const pick =
     meaningful ||
     errors.find((e) => e.sessionMissing) ||
@@ -1311,7 +1323,7 @@ function candidateFailure(errors, tried, runtime) {
       `ZCode CLI did not accept any ZCode account provider for ${runtime} (tried: ${list}). ` +
       `Run \`zcode login\` in a terminal, make sure your ZCode plan includes ${runtime}, ` +
       `or set CCX_ZCODE_CLI_MODEL_OVERRIDE to a provider/model your zcode accepts.`
-  } else if (tried.length > 1) {
+  } else if (tried.length > 1 && !pick.busy) {
     message = `${message} (tried: ${list})`
   }
   return requestError(message, {
@@ -1322,6 +1334,8 @@ function candidateFailure(errors, tried, runtime) {
     sessionMissing: errors.some((e) => e.sessionMissing),
     auth: !!pick.auth,
     quota: !!pick.quota,
+    busy: !!pick.busy,
+    retryAfter: pick.retryAfter,
   })
 }
 
@@ -2051,7 +2065,7 @@ async function launchCandidates(opts) {
       if (!cand.override) forgetProvider(opts.root, opts.def.runtime, cand.providerId)
       continue
     }
-    if (err.auth || err.sessionMissing) break
+    if (err.auth || err.sessionMissing || err.busy) break
     if (outcome.kind === "timeout") break
     // quota or another provider-side failure: another plan on the same login may work
   }
@@ -2113,7 +2127,8 @@ export function errorResponse(err) {
       ...(e.code ? { code: e.code } : {}),
     },
   }
-  return jsonResponse(e.status || 500, body)
+  const headers = e.busy ? { "retry-after": String(e.retryAfter || 5) } : {}
+  return jsonResponse(e.status || 500, body, headers)
 }
 
 function sseHeaders() {
